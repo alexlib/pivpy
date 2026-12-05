@@ -152,39 +152,51 @@ def test_to_nc():
 
 
 def test_load_pivlab():
-    """Test loading PIVLab MAT file"""
+    """Test loading PIVLab MAT file (canonical schema, like any source)"""
     pivlab_file = path / "pivlab" / "test_pivlab.mat"
 
-    # Test loading all frames
+    # Single-frame PIVlab `file_save`/`mat_file_save` export -> canonical
     data = io.load_pivlab(pivlab_file)
     assert "u" in data
     assert "v" in data
     assert "chc" in data
-    assert data["u"].shape[2] == 2  # 2 frames in test file
-    assert data["t"].shape[0] == 2
-    assert np.allclose(data["t"], [0, 1])
+    assert data["u"].ndim == 3  # (y, x, t)
+    assert data["u"].shape[2] == 1  # single-frame export
+    assert data["t"].shape[0] == 1
 
     # Check grid dimensions (10x8 in test file)
     assert data["u"].shape[0] == 10  # y dimension
     assert data["u"].shape[1] == 8  # x dimension
 
-    # Check that mask has expected values (mostly 1, with one 0)
+    # masked vectors -> chc=0, others -> chc=1
     assert np.sum(data["chc"].values == 1) > np.sum(data["chc"].values == 0)
 
-    # Test loading a specific frame
+    # Test loading a specific frame keeps length-1 t (schema-valid)
     data_frame0 = io.load_pivlab(pivlab_file, frame=0)
     assert data_frame0["t"].shape[0] == 1
-    assert data_frame0["t"].values[0] == 0
-
-    data_frame1 = io.load_pivlab(pivlab_file, frame=1)
-    assert data_frame1["t"].shape[0] == 1
-    assert data_frame1["t"].values[0] == 1
+    assert "t" in data_frame0.dims
 
     # Check that velocities are reasonable (not all zeros or NaNs)
     assert not np.all(np.isnan(data["u"].values))
     assert not np.all(data["u"].values == 0)
     assert not np.all(np.isnan(data["v"].values))
     assert not np.all(data["v"].values == 0)
+
+
+def test_load_pivlab_multiframe():
+    """PIVlab >=2.x 'all frames' cell save / multi-frame -> (y,x,t)"""
+    pivlab_file = path / "pivlab" / "test_pivlab_frames.mat"
+    data = io.load_pivlab(pivlab_file)
+    assert data["u"].shape[2] == 2  # 2 frames
+    assert data["t"].shape[0] == 2
+    assert np.allclose(data["t"], [0, 1])
+    assert data["u"].shape[0] == 6 and data["u"].shape[1] == 5
+    # one masked vector in frame 2 -> at least one chc=0
+    assert np.sum(data["chc"].values == 0) >= 1
+    # per-frame selection keeps schema
+    f1 = io.load_pivlab(pivlab_file, frame=1)
+    assert f1["t"].shape[0] == 1 and f1["u"].shape[2] == 1
+    assert np.allclose(f1["t"], [1])
 
 
 # ============================================================================

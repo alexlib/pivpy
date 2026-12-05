@@ -257,6 +257,9 @@ def plot(
                     bg_val = np.asarray(data_slice["w"].values, dtype=float)
                 elif "vorticity" in data_slice:
                     bg_val = np.asarray(data_slice["vorticity"].values, dtype=float)
+                elif "vort" in data_slice:
+                    # known feature provided by source (e.g. PIVlab vort/vorticity)
+                    bg_val = np.asarray(data_slice["vort"].values, dtype=float)
                 else:
                     ds_temp = data_slice.piv.vorticity(name="__bg_w")
                     bg_val = np.asarray(ds_temp["__bg_w"].values, dtype=float)
@@ -292,6 +295,18 @@ def plot(
                 default_cmap = "viridis"
                 default_cbar_label = str(background)
                 symmetric_clim = False
+
+            else:
+                # Feature not provided by the source and not a pivpy-known
+                # alias: load velocity fields and compute with pivpy.
+                try:
+                    ds_temp = data_slice.piv.vec2scal(bg_str, name="__bg_w")
+                    bg_val = np.asarray(ds_temp["__bg_w"].values, dtype=float)
+                    default_cmap = "RdBu_r"
+                    default_cbar_label = bg_str
+                    symmetric_clim = True
+                except (AttributeError, KeyError, ValueError):
+                    bg_val = None
 
             if bg_val is not None:
                 # Apply Gaussian filter smoothing if requested
@@ -1506,7 +1521,11 @@ def _showscal_axes(
 
     x, y, _, _ = dataset_to_array(ds if "t" not in ds.dims else ds.isel(t=0))
     if property not in ds:
-        raise KeyError(f"Property {property} not found in dataset")
+        # unknown feature: load velocity fields and compute with pivpy
+        if "u" in ds and "v" in ds:
+            ds = ds.copy().piv.vec2scal(property, name=property)
+        if property not in ds:
+            raise KeyError(f"Property {property} not found in dataset")
     da = ds[property]
     z = np.asarray(da.isel(t=0).values if "t" in da.dims else da.values)
 
@@ -1539,8 +1558,21 @@ def _plot_scalar_background(
         ds_bg = ds
     else:
         ds_bg = ds.copy()
-        ds_bg = ds_bg.piv.vec2scal(bg, name="__bg")
-        bg_var = "__bg"
+        # known feature provided by source under an alias (e.g. PIVlab
+        # 'vort' for vorticity) -> use imported value, don't recompute
+        alias = {
+            "vorticity": "vort",
+            "curl": "vort",
+            "w": "vort",
+            "vort": "vorticity",
+            "div": "divergence",
+        }.get(bg.lower())
+        if alias and alias in ds:
+            bg_var = alias
+            ds_bg = ds
+        else:
+            ds_bg = ds_bg.piv.vec2scal(bg, name="__bg")
+            bg_var = "__bg"
 
     x, y, _, _ = dataset_to_array(ds_bg if "t" not in ds_bg.dims else ds_bg.isel(t=0))
     da = ds_bg[bg_var]

@@ -673,79 +673,619 @@ class LaVisionVC7Reader(PIVReader):
         return ds
 
 
+# ---------------------------------------------------------------------------
+# PIVlab (Shrediquette/PIVlab; formerly mrahrauld/PIVlab) export helpers
+# ---------------------------------------------------------------------------
+
+#: Signature of PIVlab's GUI ASCII export header (``+export/file_save``).
+#: Old PIVlab: "PIVlab by W.Th. & E.J.S., ASCII chart output - <date>".
+#: PIVlab >=2.x: "PIVlab, ASCII chart output - <date>". Both start "pivlab".
+_PIVLAB_ASCII_SIGNATURE = "pivlab"
+
+#: Root variables a PIVlab data export may write.
+#: Old ``file_save`` (type==2): ``u,v,x,y,typevector,calxy,caluv,info,vort``.
+#: PIVlab >=2.x ``mat_file_save``: ``x,y,u_original,v_original,
+#: typevector_original,u_filtered,v_filtered,typevector_filtered,u_smoothed,
+#: v_smoothed,calxy,calu,calv,units,information`` + optional derived
+#: ``vorticity,velocity_magnitude,u_component,v_component,divergence,
+#: q_criterion,shear_rate,strain_rate,vectorangle,correlation_map,
+#: uncertainty_map``.
+_PIVLAB_CORE_VARS = (
+    "u",
+    "v",
+    "x",
+    "y",
+    "typevector",
+    "calxy",
+    "caluv",
+    "calu",
+    "calv",
+    "info",
+    "units",
+    "information",
+    "app",
+    "u_original",
+    "v_original",
+    "typevector_original",
+    "u_filtered",
+    "v_filtered",
+    "typevector_filtered",
+    "u_smoothed",
+    "v_smoothed",
+)
+
+#: Velocity-source priority when a PIVlab file carries several variants
+#: (PIVlab ASCII prefers smoothed > filtered > original; canonical `u`/`v`
+#: always wins). Returns (u_name, v_name).
+_PIVLAB_UV_SOURCES = (
+    ("u", "v"),
+    ("u_filtered", "v_filtered"),
+    ("u_smoothed", "v_smoothed"),
+    ("u_original", "v_original"),
+)
+
+#: typevector: 1 = regular/valid, 0 = masked/invalid; 2 = interpolated
+#: (old PIVlab) / filtered (PIVlab >=2.x) -> NOT masked -> chc=1.
+_PIVLAB_TYPEVECTOR_INVALID = 0
+
+
+def _pivlab_frame_from_name(filepath: Any) -> int:
+    """PIVlab "Save all frames" writes Name_0001.mat, Name_0002.mat, ...;
+    return the trailing ``_NNNN`` as the frame number (0 if absent)."""
+    m = re.search(r"_(\d+)$", pathlib.Path(str(filepath)).stem)
+    return int(m.group(1)) if m else 0
+
+
+def _pivlab_mat_str(value: Any) -> str:
+    """Render a MATLAB char variable (as loaded by scipy) as a plain string."""
+    a = np.asarray(value)
+    if a.size == 0:
+        return ""
+    if a.dtype.kind in {"U", "S"} or a.dtype == object:
+        return "".join(str(c) for c in a.ravel())
+    return str(a.ravel()[0])
+
+
+def _pivlab_scalar(value: Any) -> float | None:
+    a = np.asarray(value, dtype=float)
+    return float(a.ravel()[0]) if a.size else None
+
+
+def _pivlab_frames(value: Any) -> np.ndarray | None:
+    """Normalize a PIVlab variable to a (J, I, nframes) float array.
+
+    Accepts a single 2D frame (-> (J,I,1)), a 3D array (returned as-is,
+    MATLAB orientation), or a cell array of 2D frames (PIVlab >=2.x
+    ``mat_file_save`` "all frames" saves Nx1 cells; commandline-style
+    saves use 1xN cells; cells are stacked to (J,I,N)). Returns None for
+    empty variables. Non-numeric / empty cells are skipped; non-numeric
+    non-cell variables raise ``ValueError``.
+    """
+    a = np.asarray(value)
+    if a.dtype == object:  # cell array of frames
+        cells = [c for c in a.ravel() if np.asarray(c).ndim == 2 and np.asarray(c).size]
+        if not cells:
+            return None
+        frames = [np.asarray(c, dtype=float) for c in cells]
+        if frames[0].ndim != 2:
+            raise ValueError(
+                f"PIVlab cell frames must be 2D, got shape {frames[0].shape}"
+            )
+        return np.stack(frames, axis=-1)
+    a = np.asarray(a, dtype=float)
+    if a.size == 0:
+        return None
+    if a.ndim == 2:
+        return a[:, :, None]
+    if a.ndim == 3:
+        return a
+    raise ValueError(f"Unsupported PIVLab variable shape {a.shape}")
+
+
+def _pivlab_try_frames(value: Any) -> np.ndarray | None:
+    """Like :func:`_pivlab_frames` but returns None instead of raising."""
+    try:
+        return _pivlab_frames(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _pivlab_orient(a: np.ndarray, xref: Any, yref: Any) -> np.ndarray:
+    """Reorient a 3D frame stack to (J, I, nframes) when unambiguous.
+
+    3D PIVlab stacks may be MATLAB-native (J,I,nframes) or frame-first
+    (nframes,J,I). For a static rectangular grid, ``x`` varies along
+    exactly one axis and ``y`` along exactly one (different) axis, so the
+    frame axis is the remaining one and orientation is deterministic.
+    Otherwise the MATLAB-native orientation is assumed.
+    """
+    if a.ndim != 3 or xref is None or yref is None:
+        return a
+    xref = np.asarray(xref, dtype=float)
+    yref = np.asarray(yref, dtype=float)
+    if xref.shape != a.shape or yref.shape != a.shape:
+        return a
+    x_axes = [ax for ax in range(3) if np.any(xref.std(axis=ax) > 0)]
+    y_axes = [ax for ax in range(3) if np.any(yref.std(axis=ax) > 0)]
+    if len(x_axes) == 1 and len(y_axes) == 1 and x_axes[0] != y_axes[0]:
+        t_axis = next(ax for ax in range(3) if ax not in (x_axes[0], y_axes[0]))
+        order = (y_axes[0], x_axes[0], t_axis)
+        if order != (0, 1, 2):
+            return np.transpose(a, order)
+    return a
+
+
+def _pivlab_info_string(m: dict) -> str:
+    """PIVlab units string: ``info`` (old) or ``units`` (PIVlab >=2.x)."""
+    for key in ("info", "units", "information"):
+        if key in m:
+            s = _pivlab_mat_str(m[key]).strip()
+            if s:
+                return s
+    return ""
+
+
+def _pivlab_pick_uv(m: dict) -> tuple[str, str] | None:
+    """Choose which PIVlab velocity pair to load as canonical u,v."""
+    keys = {k for k in m if not k.startswith("__")}
+    for u_name, v_name in _PIVLAB_UV_SOURCES:
+        if u_name in keys and v_name in keys:
+            return u_name, v_name
+    return None
+
+
+def _pivlab_pick_typevector(m: dict, u_name: str) -> Any | None:
+    """Pick the validity vector matching the chosen velocity source."""
+    pref = {
+        "u_filtered": "typevector_filtered",
+        "u_smoothed": "typevector_filtered",
+        "u_original": "typevector_original",
+    }.get(u_name, "typevector")
+    keys = {k for k in m if not k.startswith("__")}
+    for name in (pref, "typevector", "typevector_filtered", "typevector_original"):
+        if name in keys and m[name] is not None:
+            return m[name]
+    return None
+
+
+def _pivlab_probe_mat(path: pathlib.Path) -> str:
+    """Classify a .mat file as PIVlab data, a PIVlab session, or unknown.
+
+    Old PIVlab writes data exports as plain MATLAB v7 (level-5) binary;
+    PIVlab >=2.x ``mat_file_save`` writes MATLAB v7 with ``x`` + ``y`` +
+    (``u`` or ``u_original``/``u_filtered``/``u_smoothed``). GUI sessions
+    are v7.3 HDF5 (``save('-v7.3',...,'-struct','app')``) and are NOT
+    PIVlab *data* exports. Requires scipy; h5py (optional) also probes
+    v7.3. ``save(...,'-struct','app')`` puts app fields at root, not
+    nested under ``app``.
+    """
+    keys: list[str] | None = None
+    try:
+        import h5py
+
+        with h5py.File(path, "r") as f:
+            keys = [k for k in f if not k.startswith("#")]
+    except Exception:  # noqa: BLE001 -- v7 (level-5) binary: h5py cannot open it
+        keys = None
+    if keys is None:
+        try:
+            from scipy.io import loadmat
+
+            m = loadmat(path, variable_names=list(_PIVLAB_CORE_VARS))
+            keys = [k for k in m if not k.startswith("__")]
+        except Exception:  # noqa: BLE001 -- corrupt/unreadable/not a .mat
+            return "unknown"
+    ks = set(keys)
+    has_vel = bool(ks & {"u", "u_original", "u_filtered", "u_smoothed"})
+    if not has_vel and "app" in ks:
+        return "session"
+    if not has_vel:
+        return "unknown"
+    if "x" not in ks or "y" not in ks:
+        return "unknown"
+    return "pivlab"
+
+
 class PIVLabReader(PIVReader):
+    """Reader for PIVlab (Shrediquette/PIVlab) result exports.
+
+    PIVlab's exporters (``+export/file_save.m`` ASCII and
+    ``+export/mat_file_save.m`` MAT; old ``PIVlab_GUI.m`` ``file_save``)
+    write velocity fields on a rectilinear grid, already scaled by
+    calibration, image convention ``y`` grows downward. This reader maps
+    any PIVlab result to pivpy's **canonical schema** so it loads,
+    computes and plots exactly like any other source.
+
+    **Known feature -> import; unknown feature -> derive with pivpy.**
+    If PIVlab provides a known feature it is imported verbatim (never
+    recomputed); if a feature is not provided/known, it is NOT invented
+    here -- the canonical ``u``,``v``,``x``,``y``,``chc`` are always
+    loaded so callers compute and plot any unknown feature with pivpy
+    (``ds.piv.vec2scal(feature)`` / ``graphics.showf`` / ``ds.piv.plot``)
+    exactly as for any other source.
+
+    * **MAT** (``.mat``, MATLAB v7): canonical ``u``/``v`` if present,
+      else ``u_filtered``+``v_filtered`` (fall back ``u_smoothed`` then
+      ``u_original``); grid ``x``,``y``; validity
+      ``typevector``/``typevector_original``/``typevector_filtered``;
+      calibration ``calxy`` + ``caluv`` or ``calu``+``calv``; units
+      string ``info`` (old) or ``units`` (PIVlab>=2.x); **known
+      PIVlab-provided features are imported** (PIVlab ``vort`` /
+      PIVlab>=2.x ``vorticity`` + any other numeric same-grid field, e.g.
+      ``velocity_magnitude``,``divergence``,``q_criterion``,
+      ``shear_rate``,``strain_rate``,``vectorangle``,``correlation_map``,
+      ``uncertainty_map``) and passed through untouched. PIVlab>=2.x
+      "all frames" saves Nx1 cell arrays; old PIVlab "Save all frames"
+      writes ``Name_000N.mat`` per frame. Read with
+      ``scipy.io.loadmat`` (MATLAB v7); no PIVlab/MATLAB install.
+    * **ASCII** (``.txt``): optional ``PIVlab[...] ASCII chart output``
+      header, optional ``FRAME``/``conversion factor`` line, optional
+      column header, then ``x y u v [typevector] [...]`` in MATLAB
+      column-major order. Known PIVlab columns are kept (``typevector``;
+      ``vorticity`` or old-PIVlab ``vort``; PIVlab>=2.x ``magnitude``,
+      ``divergence``,``q_criterion``,``shear rate``,``simple strain``,
+      ``vector direction``,``correlation coefficient``,``uncertainty``),
+      not recomputed.
+
+    typevector 1=regular(valid), 0=masked/invalid,
+    2=interpolated(old)/filtered(PIVlab>=2.x)->chc=1; ``u``/``v`` NaN
+    where invalid; velocity NaNs kept; masked stay masked in ``chc``.
+
+    Canonical output (``pivpy.schema``): dims ``(y,x,t)``; ``u``,``v``,
+    ``chc``; coords ``x``,``y``,``t``; units; ``delta_t``; ``source``;
+    ``ysign``. ``read(frame=k)`` keeps a length-1 ``t``.
+    """
+
     name = "pivlab"
 
     def can_read(self, filepath: Any) -> bool:
         path = _to_path(filepath)
-        if not path.exists() or path.suffix.lower() != ".mat":
+        if not path.exists():
             return False
+        suffix = path.suffix.lower()
+        if suffix == ".mat":
+            return _pivlab_probe_mat(path) == "pivlab"
+        if suffix == ".txt":
+            try:
+                with path.open("r", errors="ignore") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s:
+                            continue
+                        return s.lower().startswith(_PIVLAB_ASCII_SIGNATURE)
+            except OSError:
+                return False
+        return False
+
+    @staticmethod
+    def _load(path: pathlib.Path) -> dict:
+        from scipy.io import loadmat
+
         try:
-            import h5py  # noqa: F401
-        except ImportError:
-            return False
-        return True
+            return loadmat(path, squeeze_me=True)
+        except Exception as e:
+            raise ValueError(f"Could not read PIVLab MAT file {path}: {e}") from e
+
+    @staticmethod
+    def _units(m: dict) -> tuple[str, str]:
+        """(pos, vel) units from PIVlab's units string, falling back to
+        calibration factors (1/1 means pixel units)."""
+        info = _pivlab_info_string(m).lower()
+        if "px" in info:
+            return "px", "px/frame"
+        if "m respectively" in info or "[m]" in info or "units are m" in info:
+            if "m/frame" in info and "m/s" not in info:
+                return "m", "m/frame"
+            return "m", "m/s"
+        calxy = _pivlab_scalar(m.get("calxy"))
+        calu = _pivlab_scalar(m.get("caluv", m.get("calu")))
+        if calxy == 1.0 and (calu == 1.0 or calu == -1.0):
+            return POS_UNITS, VEL_UNITS
+        return "m", "m/s"
+
+    def _read_mat(self, path: pathlib.Path) -> xr.Dataset:
+        m = self._load(path)
+        pick = _pivlab_pick_uv(m)
+        if pick is None:
+            raise ValueError(
+                f"{path} is not a PIVlab data export (missing velocity u/v "
+                "or u_original/u_filtered/u_smoothed)"
+            )
+        u_name, v_name = pick
+        u_raw = _pivlab_frames(m[u_name])
+        v_raw = _pivlab_frames(m[v_name])
+        if u_raw is None or v_raw is None:
+            raise ValueError(f"PIVlab velocity arrays are empty in {path}")
+        xref = _pivlab_try_frames(m.get("x"))
+        yref = _pivlab_try_frames(m.get("y"))
+        u = _pivlab_orient(u_raw, xref, yref)
+        v = _pivlab_orient(v_raw, xref, yref)
+        if u.shape != v.shape:
+            raise ValueError(f"PIVlab u/v arrays have inconsistent shapes in {path}")
+        nframes = u.shape[-1]
+
+        x1d: np.ndarray | None = None
+        y1d: np.ndarray | None = None
+        if xref is not None and yref is not None:
+            xg = xref if xref.ndim == 3 else xref[:, :, None]
+            yg = yref if yref.ndim == 3 else yref[:, :, None]
+            if xg.shape[:2] == u.shape[:2] and yg.shape[:2] == u.shape[:2]:
+                x1d, y1d = _coords_from_mesh(
+                    np.asarray(xg[..., 0], dtype=float),
+                    np.asarray(yg[..., 0], dtype=float),
+                )
+        if x1d is None or y1d is None:
+            x1d = np.arange(u.shape[1], dtype=float)
+            y1d = np.arange(u.shape[0], dtype=float)
+
+        invalid = np.isnan(u) | np.isnan(v)
+        extras: dict[str, np.ndarray] = {}
+        tv = _pivlab_try_frames(_pivlab_pick_typevector(m, u_name))
+        if tv is not None:
+            tv = _pivlab_orient(tv, xref, yref)
+            if tv.shape == u.shape:
+                invalid = invalid | (tv == _PIVLAB_TYPEVECTOR_INVALID)
+                extras["typevector"] = tv
+            elif tv.shape[:2] == u.shape[:2] and tv.shape[2] == 1 and nframes > 1:
+                invalid = (
+                    invalid | (tv[..., 0] == _PIVLAB_TYPEVECTOR_INVALID)[..., None]
+                )
+        chc = (~invalid).astype(float)
+
+        # Known / provided features are imported verbatim (never recomputed);
+        # anything PIVlab does NOT provide is left for pivpy on canonical
+        # u,v,x,y,chc. Skip reserved + velocity + validity keys.
+        reserved = set(_PIVLAB_CORE_VARS) | {u_name, v_name, "x", "y"}
+        for k in m:
+            if k.startswith("__") or k in reserved or k in extras:
+                continue
+            f = _pivlab_try_frames(m[k])
+            if f is None or f.shape != u.shape:
+                continue
+            extras[k] = _pivlab_orient(f, xref, yref)
+
+        t = (
+            np.arange(nframes, dtype=float)
+            if nframes > 1
+            else np.array([float(_pivlab_frame_from_name(path))])
+        )
+        ds = build_dataset(
+            x1d,
+            y1d,
+            u,
+            v,
+            chc=chc,
+            t=t,
+            delta_t=DELTA_T,
+            files=[str(path)],
+            **extras,
+        )
+        pos_units, vel_units = self._units(m)
+        for var, unit in (
+            ("x", pos_units),
+            ("y", pos_units),
+            ("u", vel_units),
+            ("v", vel_units),
+        ):
+            ds[var].attrs["units"] = unit
+        ds.attrs["source"] = "pivlab"
+        ds.attrs["ysign"] = "Y axis downward"
+        info_str = _pivlab_info_string(m)
+        if info_str:
+            ds.attrs["info"] = info_str
+        for c in ("calxy", "caluv", "calu", "calv"):
+            if c in m:
+                s = _pivlab_scalar(m[c])
+                if s is not None:
+                    ds.attrs[c] = s
+        if "typevector" in extras:
+            ds["typevector"].attrs["description"] = (
+                "1=regular(valid), 0=masked/invalid, "
+                "2=interpolated(old PIVlab)/filtered(PIVlab>=2.x); chc=1 unless 0"
+            )
+        if "vort" in extras:
+            ds["vort"].attrs["long_name"] = "vorticity (PIVlab)"
+        if "vorticity" in extras:
+            ds["vorticity"].attrs["long_name"] = "vorticity (PIVlab)"
+        return set_default_attrs(ds)
+
+    def _read_txt(self, path: pathlib.Path) -> xr.Dataset:
+        lines: list[str] = []
+        with path.open("r", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if s:
+                    lines.append(s)
+        if not lines or not lines[0].lower().startswith(_PIVLAB_ASCII_SIGNATURE):
+            raise ValueError(f"{path} is not a PIVlab ASCII export")
+
+        header: list[str] = []
+        data_idx = len(lines)
+        for i, s in enumerate(lines):
+            if re.match(r"^[\s,]*[+-]?(\d|\.)", s) or re.match(
+                r"^[\s,]*nan", s, re.IGNORECASE
+            ):
+                data_idx = i
+                break
+            header.append(s)
+        if data_idx >= len(lines):
+            raise ValueError(f"No numeric data found in {path}")
+        first_data = lines[data_idx]
+        sep = "," if "," in first_data else ("\t" if "\t" in first_data else None)
+        try:
+            data = np.loadtxt(iter(lines[data_idx:]), delimiter=sep)
+        except (OSError, ValueError) as e:
+            raise ValueError(f"Could not parse PIVlab ASCII data in {path}: {e}") from e
+        if data.ndim == 1:
+            data = data[None, :]
+
+        h2 = next((h for h in header if h.upper().startswith("FRAME")), "")
+        frame_val: int | None = None
+        mm = re.search(r"FRAME:\s*(\d+)", h2, re.IGNORECASE)
+        if mm:
+            frame_val = int(mm.group(1))
+        calxy = caluv = calu = calv = None
+        mc = re.search(r"factor xy[^:]*:\s*([0-9.eE+-]+)", h2)
+        mu = re.search(r"factor uv[^:]*:\s*([0-9.eE+-]+)", h2)
+        if mc:
+            calxy = float(mc.group(1))
+        if mu:
+            caluv = calu = calv = float(mu.group(1))
+        h3 = next((h for h in header if h.lower().startswith("x ")), "")
+        h3l = h3.lower()
+        if "px" in h3l:
+            pos_units, vel_units = "px", "px/frame"
+        elif "m/s" in h3l:
+            pos_units, vel_units = "m", "m/s"
+        elif "m/frame" in h3l:
+            pos_units, vel_units = "m", "m/frame"
+        elif "m]" in h3l or "m," in h3l:
+            pos_units, vel_units = "m", "m/s"
+        else:
+            pos_units, vel_units = POS_UNITS, VEL_UNITS
+
+        # PIVlab flattens the grid with MATLAB column-major order:
+        # record k is grid point (row j, col i) with k = j + i*nrows.
+        x, y, u, v = data[:, 0], data[:, 1], data[:, 2], data[:, 3]
+        xu, yu = np.unique(x), np.unique(y)
+        nx, ny = len(xu), len(yu)
+        if data.shape[0] != nx * ny:
+            raise ValueError(
+                f"PIVlab ASCII export in {path} is not a full rectilinear grid"
+            )
+
+        def _grid(col: np.ndarray) -> np.ndarray:
+            return col.reshape((nx, ny)).T
+
+        u2, v2 = _grid(u), _grid(v)
+        invalid = np.isnan(u2) | np.isnan(v2)
+        chc = (~invalid).astype(float)
+        extras: dict[str, np.ndarray] = {}
+
+        if data.shape[1] >= 5:
+            header_names = self._txt_column_names(h3, data.shape[1])
+            fifth = header_names[4].lower() if len(header_names) >= 5 else ""
+            col5 = _grid(data[:, 4])
+            fifth_norm = re.sub(r"[^a-z0-9]", "", fifth)
+            if "vectortype" in fifth_norm or "typevector" in fifth_norm:
+                # PIVlab>=2.x: 5th column is vector type, not a feature.
+                extras["typevector"] = col5
+                chc = (~(invalid | (np.nan_to_num(col5, nan=1.0) == 0))).astype(float)
+            elif "vort" in fifth:
+                extras["vorticity" if "vorticity" in fifth else "vort"] = col5
+            elif h3 == "" and data.shape[1] == 5:
+                # old-PIVlab ASCII: optional 5th column is vorticity;
+                # PIVlab>=2.x always names 'Vector type' in header3.
+                extras["vort"] = col5
+            else:
+                extras[self._safe_name(fifth or "col5")] = col5
+            for j in range(5, data.shape[1]):
+                name = header_names[j] if j < len(header_names) else f"col{j}"
+                extras[self._safe_name(name)] = _grid(data[:, j])
+
+        t_val = (
+            float(frame_val)
+            if frame_val is not None
+            else float(_pivlab_frame_from_name(path))
+        )
+        ds = build_dataset(
+            xu,
+            yu,
+            u2,
+            v2,
+            chc=chc,
+            t=[t_val],
+            delta_t=DELTA_T,
+            files=[str(path)],
+            **extras,
+        )
+        for var, unit in (
+            ("x", pos_units),
+            ("y", pos_units),
+            ("u", vel_units),
+            ("v", vel_units),
+        ):
+            ds[var].attrs["units"] = unit
+        ds.attrs["source"] = "pivlab"
+        ds.attrs["ysign"] = "Y axis downward"
+        ds.attrs["header"] = "\n".join(header)
+        if calxy is not None:
+            ds.attrs["calxy"] = calxy
+        for key, val in (("caluv", caluv), ("calu", calu), ("calv", calv)):
+            if val is not None:
+                ds.attrs[key] = val
+        for key in ("vort", "vorticity"):
+            if key in extras:
+                ds[key].attrs["long_name"] = "vorticity (PIVlab)"
+        return set_default_attrs(ds)
+
+    @staticmethod
+    def _txt_column_names(h3: str, ncols: int) -> list[str]:
+        """Split a PIVlab header3 line into column names (delimiter-aware)."""
+        if not h3:
+            return [f"col{i}" for i in range(ncols)]
+        sep = "," if "," in h3 else ("\t" if "\t" in h3 else None)
+        parts = h3.split(sep) if sep else h3.split()
+        return [p.strip() for p in parts] + [
+            f"col{i}" for i in range(len(parts), ncols)
+        ]
+
+    @staticmethod
+    def _safe_name(name: str) -> str:
+        s = re.sub(r"[^0-9a-zA-Z_]+", "_", name.strip()).strip("_").lower()
+        s = re.sub(r"_+", "_", s)
+        return s or "extra"
 
     def read_metadata(self, filepath: Any) -> PIVMetadata:
         path = _to_path(filepath)
-        try:
-            import h5py
-        except ImportError as e:
-            raise ImportError("h5py is required to read PIVLab MAT files") from e
-        with h5py.File(path, "r") as f:
-            indices = sorted(
-                int(m.group(1)) for k in f for m in [re.match(r"u_(\d+)$", k)] if m
+        frame = _pivlab_frame_from_name(path)
+        if path.suffix.lower() == ".txt":
+            ds = self._read_txt(path)
+            variables = ["x", "y", "u", "v", "chc"] + [
+                k for k in ("vort", "vorticity", "typevector") if k in ds
+            ]
+            return PIVMetadata(
+                pos_units=ds["x"].attrs.get("units", POS_UNITS),
+                vel_units=ds["u"].attrs.get("units", VEL_UNITS),
+                time_units=TIME_UNITS,
+                delta_t=float(DELTA_T),
+                variables=variables,
+                rows=int(ds.sizes["y"]),
+                cols=int(ds.sizes["x"]),
+                frame=int(frame),
             )
-            if not indices:
-                raise ValueError("No u_<n> datasets found")
-            u0 = np.array(f[f"u_{indices[0]}"])
-            rows, cols = u0.shape
+        m = self._load(path)
+        uv = _pivlab_pick_uv(m)
+        if uv is None:
+            raise ValueError(f"{path} is not a PIVlab data export (missing velocity)")
+        u = _pivlab_frames(m[uv[0]])
+        if u is None:
+            raise ValueError(f"Empty PIVlab u array in {path}")
+        pos_units, vel_units = self._units(m)
         return PIVMetadata(
-            variables=["x", "y", "u", "v"], rows=int(rows), cols=int(cols)
+            pos_units=pos_units,
+            vel_units=vel_units,
+            time_units=TIME_UNITS,
+            delta_t=float(DELTA_T),
+            variables=["x", "y", "u", "v"],
+            rows=int(u.shape[0]),
+            cols=int(u.shape[1]),
+            frame=int(frame),
         )
 
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:
         path = _to_path(filepath)
-        try:
-            import h5py
-        except ImportError as e:
-            raise ImportError("h5py is required to read PIVLab MAT files") from e
-        with h5py.File(path, "r") as f:
-            indices = sorted(
-                int(m.group(1)) for k in f for m in [re.match(r"u_(\d+)$", k)] if m
-            )
-            if not indices:
-                raise ValueError("No u_<n> datasets found")
-            if frame is not None:
-                indices = [int(frame)]
-            u_list, v_list, chc_list = [], [], []
-            x2d = y2d = None
-            for i in indices:
-                u_list.append(np.array(f[f"u_{i}"]))
-                v_list.append(np.array(f[f"v_{i}"]))
-                chc_key = f"typevector_{i}"
-                chc_list.append(
-                    np.array(f[chc_key])
-                ) if chc_key in f else chc_list.append(np.ones_like(u_list[-1]))
-                if x2d is None and f"x_{i}" in f and f"y_{i}" in f:
-                    x2d = np.array(f[f"x_{i}"])
-                    y2d = np.array(f[f"y_{i}"])
-            u = np.stack(u_list, axis=-1)
-            v = np.stack(v_list, axis=-1)
-            chc = np.stack(chc_list, axis=-1)
-            if x2d is None or y2d is None:
-                x2d, y2d = np.meshgrid(np.arange(u.shape[1]), np.arange(u.shape[0]))
-            x1d, y1d = _coords_from_mesh(x2d, y2d)
-            ds = build_dataset(
-                x1d,
-                y1d,
-                u,
-                v,
-                chc=chc,
-                t=indices,
-                delta_t=DELTA_T,
-                files=[str(path)],
-            )
+        ds = (
+            self._read_txt(path)
+            if path.suffix.lower() == ".txt"
+            else self._read_mat(path)
+        )
+        if frame is not None:
+            idx = int(frame)
+            if idx < 0:
+                idx = ds.sizes["t"] + idx
+            if 0 <= idx < ds.sizes["t"]:
+                ds = ds.isel(t=slice(idx, idx + 1))  # keep length-1 t
         return ds
 
 

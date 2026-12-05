@@ -3,7 +3,7 @@ name: pivpy
 description: >-
   Expert skill for deep Particle Image Velocimetry (PIV) vector field analysis, post-processing,
   vortex topology identification, spatial filtering, outlier cleaning, out-of-core streaming,
-  interactive Marimo app exploration, and publication-ready figures/reports.
+  interactive Marimo app exploration, publication-ready figures/reports, and PIVlab result ingestion.
   Designed to work in tandem with openpiv-skill and scientific reporting workflows.
 ---
 
@@ -74,6 +74,94 @@ ds_lazy = io.read_directory_lazy("dataset.zarr")
 # Option C: O(1) memory streaming statistics reduction across 10,000+ frames
 stats_ds = io.stream_statistics("dataset.zarr")  # or ds.piv.stream_statistics()
 ```
+
+### Step 1c: PIVlab Data Reader (`PIVLabReader`)
+
+Read **PIVlab** (`Shrediquette/PIVlab`, old + PIVlab>=2.x) results into the same
+canonical `pivpy.schema` dataset as any other source, then compute/plot with the
+identical pivpy API. No MATLAB/PIVlab install. `.mat` (MATLAB v7) + GUI `.txt` ASCII.
+
+```python
+import pivpy.pivpy  # registers .piv accessor
+from pivpy import io, graphics
+
+# `io.read_piv` auto-detects PIVlab; explicit forms equivalent:
+ds = io.read_piv("PIVlab.mat")                 # or "PIVlab_0001.txt"
+ds = io.load_pivlab("PIVlab.mat")              # backward-compatible wrapper
+ds = io.read_piv("PIVlab.mat", format="pivlab")          # registry name "pivlab"
+r  = io.PIVLabReader(); ds = r.read("PIVlab.mat")        # reader object
+md = r.read_metadata("PIVlab.mat"); print(r.can_read("PIVlab.mat"))
+
+# per-frame selection keeps length-1 `t` (schema-valid):
+one = r.read("PIVlab_0003.mat", frame=0)       # or io.load_pivlab(f, frame=k)
+```
+
+**Known feature -> import; unknown feature -> compute with pivpy** (same rule as
+any source; nothing PIVlab-specific in plotting):
+
+```python
+ds = io.load_pivlab("PIVlab.mat")
+
+# IF PIVlab PROVIDES a known feature, it is IMPORTED VERBATIM (not recomputed)
+# and can be plotted:
+#   canonical validity: typevector -> chc (1=regular/valid, 0=masked->chc=0,
+#                       2=interpolated(old)/filtered(PIVlab>=2.x)->chc=1); u/v NaN kept
+#   vorticity: 'vort' (old PIVlab) / 'vorticity' (PIVlab>=2.x, mat_file_save
+#              include_deriv) -> ds["vort"]/ds["vorticity"]
+#   calibration already applied; NOT re-scaled; attrs calxy + caluv OR calu+calv,
+#               info (old) / units ("[px] respectively [px/frame]" /
+#               "[m] respectively [m/s]" / "[m] respectively [m/frame]"), source, ysign
+#   PIVlab>=2.x other provided derived fields imported verbatim: velocity_magnitude,
+#     u_component, v_component, divergence, q_criterion, shear_rate, strain_rate,
+#     vectorangle, correlation_map, uncertainty_map; any other numeric same-grid field
+#   old-PIVlab ASCII optional 5th column vorticity; PIVlab>=2.x ASCII extra
+#     columns after 'Vector type' kept; ASCII 'vorticity' kept
+print([k for k in ds.data_vars])                # u,v,chc + imported PIVlab features
+print({k: ds.attrs[k] for k in ds.attrs if k in
+       ("source","info","units","calxy","caluv","calu","calv","ysign")})
+
+# IF a feature is NOT known / NOT provided by PIVlab, velocity fields
+# (u,v,x,y,chc) are ALWAYS loaded; CALCULATE + PLOT using pivpy:
+print("gamma1" in ds)                            # False
+ds.piv.vec2scal("gamma1", name="gamma1")        # or any pivpy property; ds.copy() to avoid mutation
+# pivpy-known properties (ds.piv.vec2scal, graphics fallback):
+#   vorticity/curl/vort/w, kinetic_energy/ke/ken, strain, divergence/div,
+#   acceleration/accel, tke, reynolds_stress, rms, gamma1, gamma2,
+#   q_criterion/q, okubo_weiss/q_ow, max_shear, dissipation/dissip, mag/speed, ke ...
+```
+
+**Plot identically to any other source** (`graphics.plot`/`showf` resolve features
+uniformly: **in-dataset imported value first; otherwise compute from velocity with
+`piv.vec2scal`**; no silent no-op; no in-place mutation):
+
+```python
+ds.piv.plot()                                    # default vorticity
+ds.piv.plot(background=None)                      # vectors only
+ds.piv.plot(background="vorticity")              # uses imported 'vort'/'vorticity' if present
+ds.piv.plot(background="vort", streamlines=True, quiver=True)
+ds.piv.plot(background="gamma1")                 # NOT provided -> computed with pivpy
+graphics.showf(ds, background="vort")            # known imported feature
+graphics.showf(ds, background="q_criterion")     # unknown -> piv.vec2scal + plot
+graphics.showf(ds, scalar="vorticity", background=None)   # scalar mode
+# PIVlab-style image overlay also available: ds.piv.plot(background="image", image=frame, ...)
+```
+
+**PIVlab export variants recognized:** old `file_save`(type==2) v7 `u,v,x,y,
+typevector,calxy,caluv,info,vort`; PIVlab>=2.x `+export/mat_file_save` `x,y,
+u_original,v_original,typevector_original,u_filtered,v_filtered,
+typevector_filtered,u_smoothed,v_smoothed,calxy,calu,calv,units,information`
+(+derivatives; Nx1 "all frames" cell arrays; canonical u,v = u,v -> u_filtered
+-> u_smoothed -> u_original; matching typevector); old "Save all frames"
+`Name_000N.mat`; ASCII old `PIVlab by ... ASCII chart output` + `FRAME`/`conversion
+factor xy/uv` + `x,y,u,v[,vorticity]`; PIVlab>=2.x `PIVlab, ASCII chart output`
++ `Vector type` + extra columns; `,`/`	`/space delimiters; col-major; masked->NaN.
+PIVlab **GUI session** `.mat` (v7.3 `app`, `save -struct`) is rejected (not data).
+Canonical output dims `(y,x,t)`, `u,v,chc`, `x,y,t`, units, `delta_t`, schema v1.
+
+**Demo marimo notebook:** `examples/notebooks/PIVlab_demo.py`
+(`uv run marimo run examples/notebooks/PIVlab_demo.py`; `mo.ui.dropdown` feature
+selector known->import / unknown->compute+plot). Fixtures `pivpy/data/pivlab/`;
+generator `scripts_gen_pivlab_fixtures.py`. Tests `tests/test_pivlab_reader.py`.
 
 ### Step 1b: Raw LaVision Image Pairs -> PIV -> PIVPy (no vectors yet)
 
@@ -365,4 +453,86 @@ When generating comprehensive analysis reports for experiments:
    - Panel F: Radial energy spectrum $E(k)$ with Kolmogorov $-5/3$ reference slope.
 3. **Integral Quantities Table**: Report integral length scale $L_{11}$, Taylor microscale $\lambda_T$, turbulent Reynolds number $\text{Re}_\lambda = u_{\text{rms}} \lambda_T / \nu$, and dissipation rate $\varepsilon$.
 4. **Artifact Generation**: Save high-resolution PNG/PDF figures and export analysis summary markdown artifacts.
+
+
+---
+
+## 10. Quick Start & Marimo App
+Run an interactive real‑time PIV explorer in the browser or launch the marimo app:
+
+```python
+# Interactive dashboard (openpiv data)
+ds.piv.explore()
+
+# Launch marimo (starts at marimo run pivpy/app.py or python -m pivpy.app)
+marimo run pivpy/app.py
+python -m pivpy.app
+```
+
+Add a simple cell to `docs/source/notebook.py` or `tutorial.py` and run `marimo run ...` to see live sliders for colormap, background, arrow skip, blur, etc.
+
+## 11. Big Data / Out‑of‑Core Streaming Guide
+When dealing with many frames or raw LaVision image buffers:
+
+```bash
+# Chunked Zarr (out‑of‑core)
+io.stream_directory_to_zarr("data/", "big.zarr", chunks={"t": 1})
+ds_lazy = io.read_directory_lazy("big.zarr")   # dask‑backed lazy dataset
+
+# O(1) streaming statistics
+stats_ds = io.stream_statistics("big.zarr")    # or ds.piv.stream_statistics()
+```
+
+## 12. Plot / Function Quick‑Reference Table
+| PIV operation | Accessor | Graphics function | Key signature params |
+|---|---|---|---|
+| Basic scalar field | `ds.piv.plot()` | `graphics.plot` | — |
+| Streamlines + quiver | `ds.piv.plot(..., streamlines=True, quiver=True, ...)` | `graphics.streamscal`, `graphics.quiver` | `background`, `image=`, `image_extent`, `image_cmap`, `color_by`, `cmap`, `arrow_scale`, `arrow_alpha`, `arrow_width`, `skip`, `streamlines`, `quiver_key`, `title` |
+| Panels (dense fields) | `ds.piv.streamscal` | `graphics.streamscal_panels` | `dims`/`labels`, `figwidth` |
+| Image overlay | `background="image"`, `image=` | `graphics.plot` (overridden) | `background`, `image`, `image_extent`, `image_cmap`, `image_alpha`, `color_by`, `cmap`, `streamlines`, `quiver` |
+| Vorticity / vector fields | `ds.piv.vorticity()`, `ds.piv.gradientf()`, `ds.piv.q_criterion()`, `ds.piv.histf()` | `graphics.showf`, `graphics.contour_plot`, `graphics.histscal_disp`, `graphics.histvec_disp`, `graphics.vectorplot` | `property`, `scal`, `histbin`, `opt`, `vector` |
+| Animation / movie | `ds.piv.to_movie()`, `graphics.imvectomovie()` | `graphics.to_movie`, `graphics.imvectomovie` | `output_file`, `fps`, `show`, `nthArr`, `scalingFactor` |
+| Turbulence stats | `ds.piv.energy_spectrum()`, `ds.piv.spatial_correlation()`, `ds.piv.integral_length_scale()`, `ds.piv.taylor_microscale()`, `ds.piv.dissipation()` | `graphics.spectrum`, `graphics.correlate`, `graphics.turbulence` | `window`, `detrend`, `radial`, `method`, `nu` |
+| Outlier rejection | `ds.piv.clean(method="normalized_median")` | `graphics.histvec_disp` for histograms | `method`, `threshold`, `epsilon`, `inpaint_method`, `radius` |
+
+## 13. Plugin Control (env vars)
+Psyplot plugins are auto‑loaded. Fine‑tune which are active:
+
+```bash
+# Load all plugins, exclude psy_maps, use only psy_simple + psy_maps mapvector + lineplot
+export PSYPLOT_PLUGINS="yes:psy_simple.plugin,yes:psy_maps.plugin,no:psy_maps.plugin,yes:psy_simple.plugin:lineplot"
+
+# Verify which are loaded
+psyplot --list-plugins   # shows entrypoints
+psyplot --list-plot-methods | grep lineplot
+```
+
+In a pivpy notebook, read/write those vars manually:
+
+```python
+import os
+env = os.environ.get("PSYPLOT_PLUGINS", "")
+# or specific method:
+env = os.environ.get("PSYPLOT_PLOTMETHODS", "")
+```
+
+## 14. CF Conventions & Grid Mapping
+Psyplot reads netCDF with **CF conventions**. Use `p.docs('projection')` and `p.update(projection=...)`.  
+Example: set orthogonal projection:
+
+```python
+p = psy.Project([ "data.nc" ])
+p.update(projection='ortho')
+```
+
+## 15. Save / Clean Project
+```python
+p.close(True, True, True)   # delete from memory, close figures
+p.save_project()             # optional persistence to project.pkl
+```
+
+---
+
+*All code snippets assume `pivpy` is installed in editable/develop mode (`uv pip install -e '.[full]'`).*
+
 

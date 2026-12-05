@@ -3,6 +3,26 @@
 ## Overview
 This document summarizes notable maintenance and behavior changes made in PIVPy.
 
+## [0.6.0]
+
+### Added
+- **PIVlab data reader (`pivpy.io.PIVLabReader`, `io.load_pivlab`, `read_piv(format="pivlab")`, `name="pivlab"`).** Reads PIVlab (`Shrediquette/PIVlab`, old + PIVlab>=2.x) results into pivpy's canonical `pivpy.schema` dataset so PIVlab loads, computes and plots **exactly like any other source**. Supports:
+  - old `file_save` (type==2) `.mat` (v7): `u,v,x,y,typevector,calxy,caluv,info,vort`;
+  - PIVlab>=2.x `+export/mat_file_save` `.mat`: `x,y,u_original,v_original,typevector_original,u_filtered,v_filtered,typevector_filtered,u_smoothed,v_smoothed,calxy,calu,calv,units,information`, optional derived `vorticity,velocity_magnitude,u_component,v_component,divergence,q_criterion,shear_rate,strain_rate,vectorangle,correlation_map,uncertainty_map`, Nx1 "all frames" cell arrays; canonical `u,v` picked `u,v` → `u_filtered` → `u_smoothed` → `u_original`;
+  - PIVlab GUI ASCII `.txt` (old `PIVlab by …` + PIVlab>=2.x `PIVlab, ASCII chart output`; optional `FRAME`/`conversion factor`, optional header, `x y u v [typevector] [...]`, MATLAB column-major; old-PIVlab 5th `vorticity`; PIVlab>=2.x 5th `Vector type` + extra columns);
+  - PIVlab GUI sessions (v7.3 `app`) are rejected as not data; no MATLAB/PIVlab install needed.
+- **Known feature → import; unknown feature → compute with pivpy.** PIVlab-provided known features are imported verbatim (not recomputed): `vort`/`vorticity`, `typevector→chc`, calibration `calxy`/`caluv`/`calu`/`calv`, `info`/`units`, other numeric same-grid fields. `typevector` 1=regular/valid, 0=masked/invalid→`chc=0`, 2=interpolated(old)/filtered(PIVlab>=2.x)→`chc=1`; velocity NaN kept; calibration not re-applied; masked vectors stay masked. Canonical `u,v,x,y,chc` always loaded. Feature not provided → compute + plot with pivpy.
+- Plotting resolves features uniformly for **any** source: `graphics.plot(background=...)` / `ds.piv.plot(background=...)` and `graphics.showf(background=..., scalar=...)` — **if the feature is in the dataset use the imported value; otherwise compute it from velocity with `piv.vec2scal(feature)`**; known source aliases (`vorticity`↔`vort`, `curl`, `div`, …); no silent no-op; no in-place mutation. `piv.vec2scal` unknown property raises a clear `AttributeError`. (`pivpy/graphics.py`)
+- `PIVLabReader.read(frame=k)` keeps a length-1 `t` (schema-valid); negative `k`; `read_metadata`; `PIVMetadata`.
+- `_pivlab_frames` normalization (2D / 3D / cell); `_pivlab_orient`; `_pivlab_try_frames`; MATLAB v7 (`scipy.io.loadmat`); optional h5py probing; PIVlab-units `px`/`px/frame`,`m`,`m/s`,`m/frame`,`[px]`,`[m]`.
+- Tests: `tests/test_pivlab_reader.py` (canonical schema; same API as any source; known imported verbatim + plotted; unknown computed + plotted; calibration; `typevector`; old + PIVlab-1; ASCII; cells; `read(frame=...)`; `read_metadata`); `tests/test_io.py::test_load_pivlab`, `test_load_pivlab_multiframe`. Synthetic PIVlab fixtures + `scripts_gen_pivlab_fixtures.py`. **Demo marimo notebook `examples/notebooks/PIVlab_demo.py`.**
+
+### Fixed
+- `PIVLabReader`: `NameError _pivlab_frames`; `read(frame=...)` dropping `t`; `read_metadata.variables`; `schema.validate` on frame selection; robust cell/non-numeric handling; not claiming scipy reads v7.3; not claiming PIVlab `-struct app` nests `app`; PIVlab session vs data; PIVlab>=2.x `u_*`/`typevector_*`/`calu/calv`/`units` names; `vorticity` known feature; `piv.vec2scal` no-mutation in plotting.
+
+### Notes
+- No new dependencies. PIVlab sessions are not imported; load the PIVlab data export. `read(frame=...)` 0-based positional into `t`; `t` coordinate preserved; `read_metadata.frame`/`t` from PIVlab `_NNNN`/`FRAME`.
+
 ## Breaking/behavior changes (high level)
 - OpenPIV `mask` semantics: when present, `mask == 0` is treated as invalid; `u`/`v` and `chc` are zeroed at invalid points. **(2026-08)** The 6th-column `mask` is now folded into `chc` at read time instead of being kept as a separate `mask` data variable — `OpenPIVReader`-produced datasets no longer contain `mask`; use `chc`.
 - OpenPIV NaNs: `u`/`v` NaNs are normalized to `0.0` for deterministic downstream behavior.

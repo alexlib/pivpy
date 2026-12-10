@@ -176,7 +176,9 @@ def plot(
     t_idx : int, default 0
         Time index to plot if dataset has a time dimension 't'.
     **kwargs : dict
-        Additional keyword arguments passed to matplotlib contourf/quiver.
+        Additional keyword arguments forwarded to the matplotlib quiver layer
+        (e.g. ``headwidth=0, headlength=0`` for headless streaks, as in dense
+        raw-vector panels). Ignored for scalar-only datasets.
 
     Returns
     -------
@@ -448,23 +450,29 @@ def plot(
                     "cmap": cmap if cmap is not None else "viridis",
                 }
             )
+            # **kwargs forwarded to quiver override these defaults (e.g.
+            # headwidth=0 for headless streaks in dense raw-vector panels)
+            quiver_kwargs = {
+                "angles": "xy",
+                "scale_units": "xy",
+                "scale": auto_scale,
+                "width": float(arrow_width),
+                "headwidth": 4.0,
+                "headlength": 5.0,
+                "headaxislength": 4.5,
+                "minshaft": 1.5,
+                "pivot": "mid",
+                "alpha": float(arrow_alpha),
+            }
+            quiver_kwargs.update(quiver_extra)
+            quiver_kwargs.update(kwargs)
             Q = ax.quiver(
                 X[::step_y, ::step_x],
                 Y[::step_y, ::step_x],
                 u_arr[::step_y, ::step_x],
                 v_arr[::step_y, ::step_x],
                 *(() if color_arr is None else (color_arr[::step_y, ::step_x],)),
-                angles="xy",
-                scale_units="xy",
-                scale=auto_scale,
-                width=float(arrow_width),
-                headwidth=4.0,
-                headlength=5.0,
-                headaxislength=4.5,
-                minshaft=1.5,
-                pivot="mid",
-                alpha=float(arrow_alpha),
-                **quiver_extra,
+                **quiver_kwargs,
             )
             # Skip a second colorbar when color_by requests the same quantity
             # the background already drew one for (e.g. background="mag",
@@ -1009,13 +1017,18 @@ def _upsample_field(a: np.ndarray, x: np.ndarray, y: np.ndarray, factor: float):
 
 
 def _scalar_field(ds: xr.Dataset, scalar, u: np.ndarray, v: np.ndarray):
-    """Resolve ``scalar`` to (2D array, name, cmap, signed)."""
+    """Resolve ``scalar`` to (2D array, name, cmap, signed, zero_based).
+
+    ``zero_based`` marks intrinsically non-negative quantities (speed, KE)
+    whose colour scale should start at a physical zero.
+    """
     if isinstance(scalar, np.ndarray):
         return (
             np.asarray(scalar, dtype=float),
             "scalar",
             "RdBu_r",
             bool(np.nanmin(scalar) < 0 < np.nanmax(scalar)),
+            False,
         )
     key = str(scalar).lower()
     if key in ("vorticity", "vort", "curl", "w"):
@@ -1027,23 +1040,23 @@ def _scalar_field(ds: xr.Dataset, scalar, u: np.ndarray, v: np.ndarray):
             arr = np.asarray(
                 ds.copy().piv.vorticity(name="__w")["__w"].values, dtype=float
             )
-        return arr, "vorticity", "RdBu_r", True
+        return arr, "vorticity", "RdBu_r", True, False
     if key in ("speed", "mag", "magnitude"):
-        return np.hypot(u, v), "speed", "RdBu_r", False
+        return np.hypot(u, v), "speed", "inferno", False, True
     if key in ("ke", "kinetic_energy"):
-        return 0.5 * (u**2 + v**2), "ke", "RdBu_r", False
+        return 0.5 * (u**2 + v**2), "ke", "inferno", False, True
     if key in ("divergence", "div"):
         import pivpy.pivpy  # noqa: F401
 
         arr = np.asarray(
             ds.copy().piv.divergence(name="__div")["__div"].values, dtype=float
         )
-        return arr, "divergence", "RdBu_r", True
+        return arr, "divergence", "RdBu_r", True, False
     if str(scalar) in ds:
         arr = np.asarray(ds[str(scalar)].values, dtype=float)
         while arr.ndim > 2:
             arr = arr[..., 0] if arr.shape[-1] == 1 else arr[0]
-        return arr, str(scalar), "RdBu_r", key in _SIGNED_SCALARS
+        return arr, str(scalar), "RdBu_r", key in _SIGNED_SCALARS, False
     raise KeyError(
         f"scalar={scalar!r} is not a known quantity or a variable of the dataset"
     )
@@ -1055,16 +1068,28 @@ def _frame(ds: xr.Dataset, t_idx: int) -> xr.Dataset:
     return ds
 
 
-def _resolve_clim(vals: np.ndarray, signed: bool, clim, percentile: float, center):
+def _resolve_clim(
+    vals: np.ndarray,
+    signed: bool,
+    clim,
+    percentile: float,
+    center,
+    zero_based: bool = False,
+):
     if isinstance(clim, (tuple, list)) and len(clim) == 2:
         return float(clim[0]), float(clim[1])
     f = vals[np.isfinite(vals)]
     if f.size == 0:
-        return -1.0, 1.0
+        return (-1.0, 1.0) if not zero_based else (0.0, 1.0)
     if center is not None:
         m = float(np.percentile(np.abs(f - center), percentile))
         m = max(m, 1e-12)
         return center - m, center + m
+    if zero_based:
+        hi = float(np.percentile(f, percentile))
+        if hi <= 0:
+            hi = float(np.max(f)) if np.max(f) > 0 else 1.0
+        return 0.0, hi
     if signed:
         # Symmetric about zero only when both signs are really present;
         # a one-signed field (e.g. streamwise u) would otherwise waste half
@@ -1084,7 +1109,7 @@ def streamscal(
     data: xr.Dataset,
     *,
     scalar: str | np.ndarray = "vorticity",
-    cmap="RdBu_r",
+    cmap=None,
     clim: tuple[float, float] | None = None,
     center: float | None = None,
     percentile: float = 99.0,
@@ -1128,11 +1153,16 @@ def streamscal(
         Quantity shown as the colour background. ``"vorticity"`` (default),
         ``"speed"``, ``"ke"``, ``"divergence"``, the name of any variable in
         ``data`` (e.g. ``"u"``, ``"chc"``), or a 2D array on the data grid.
-    cmap : str or Colormap
-        Colormap, default ``"RdBu_r"``.
+    cmap : str or Colormap, optional
+        Colormap. If None (default), chosen from the quantity: ``"RdBu_r"``
+        for signed fields (vorticity, divergence, ...), ``"inferno"`` for
+        speed and kinetic energy. Note ``"RdBu_r"`` puts negative values in
+        blue and positive in red; pass ``cmap="RdBu"`` for the reverse
+        convention (negative red, positive blue).
     clim : (vmin, vmax), optional
         Explicit colour limits. Otherwise limits are symmetric about zero for
-        signed quantities, or the 1st-99th percentile range for the others.
+        signed quantities, ``(0, p99)`` for speed/KE, or the 1st-99th
+        percentile range for the others.
     center : float, optional
         Force a symmetric range about this value (e.g. a mean speed).
     percentile : float
@@ -1190,7 +1220,7 @@ def streamscal(
         u0 = np.where(chc == 0, np.nan, u0)
         v0 = np.where(chc == 0, np.nan, v0)
 
-    sc0, sc_name, auto_cmap, signed = _scalar_field(ds, scalar, u0, v0)
+    sc0, sc_name, auto_cmap, signed, zero_based = _scalar_field(ds, scalar, u0, v0)
     sc0 = sc0.reshape(u0.shape)
 
     x, y, u, v, sc = _ascending_grid(x0, y0, u0, v0, sc0)
@@ -1200,7 +1230,9 @@ def streamscal(
     xu, yu, uf = _upsample_field(u, x, y, upsample)
     _, _, vf = _upsample_field(v, x, y, upsample)
 
-    vmin, vmax = _resolve_clim(scf, signed, clim, percentile, center)
+    vmin, vmax = _resolve_clim(
+        scf, signed, clim, percentile, center, zero_based=zero_based
+    )
 
     created = ax is None
     xmin, xmax, ymin, ymax = float(x[0]), float(x[-1]), float(y[0]), float(y[-1])
@@ -1341,18 +1373,17 @@ def streamscal_panels(
 
     t_idx = kwargs.get("t_idx", 0)
     # Shared colour limits ---------------------------------------------------
-    kwargs.get("cmap", "RdBu_r")
     if isinstance(clim, str) and clim == "shared":
         smooth = kwargs.get("smooth", 1.0)
         upsample = kwargs.get("upsample", 4.0)
-        pooled, signed_all = [], True
+        pooled, signed_all, zero_all = [], True, True
         for d in datasets:
             dd = _frame(d, t_idx)
             u = np.asarray(dd["u"].values, dtype=float)
             u = u.reshape(u.shape[0], u.shape[1])
             v = np.asarray(dd["v"].values, dtype=float)
             v = v.reshape(u.shape)
-            sc, _, _, signed = _scalar_field(dd, scalar, u, v)
+            sc, _, _, signed, zero_based = _scalar_field(dd, scalar, u, v)
             sc = _smooth_nan_aware(sc.reshape(u.shape), smooth)
             xx = np.asarray(dd["x"].values, dtype=float)
             yy = np.asarray(dd["y"].values, dtype=float)
@@ -1360,8 +1391,11 @@ def streamscal_panels(
             _, _, sc = _upsample_field(sc, xx, yy, upsample)
             pooled.append(sc[np.isfinite(sc)].ravel())
             signed_all = signed_all and signed
+            zero_all = zero_all and zero_based
         allv = np.concatenate(pooled) if pooled else np.array([0.0])
-        clim_use = _resolve_clim(allv, signed_all, None, percentile, center)
+        clim_use = _resolve_clim(
+            allv, signed_all, None, percentile, center, zero_based=zero_all
+        )
     else:
         clim_use = clim
 

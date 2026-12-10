@@ -230,6 +230,31 @@ def test_streamscal_defaults_clean():
     assert ax2._pivpy_mappable.get_clim() == (0.0, 5.0)
 
 
+def test_streamscal_speed_defaults_inferno_zero_based():
+    """bare streamscal(scalar="speed"): inferno, clim starts at physical zero"""
+    _fig, ax = graphics.streamscal(_d, scalar="speed", density=1)
+    mesh = ax._pivpy_mappable
+    assert mesh.cmap.name == "inferno"
+    vmin, vmax = mesh.get_clim()
+    assert vmin == 0.0 and vmax > 0
+
+
+def test_plot_quiver_kwargs_forwarded():
+    """plot(**kwargs) reaches the quiver layer (headless streaks: headwidth=0)"""
+    fig, ax = _d.piv.plot(
+        background=None,
+        streamlines=False,
+        quiver_key=False,
+        headwidth=0,
+        headlength=0,
+        headaxislength=0,
+    )
+    quivers = [c for c in ax.collections if type(c).__name__ == "Quiver"]
+    assert quivers, "no quiver artist drawn"
+    assert quivers[0].headwidth == 0
+    fig.canvas.draw()  # headless arrows must actually render
+
+
 def test_streamscal_handles_nan_and_flipped_axes():
     import numpy as np
 
@@ -248,6 +273,8 @@ def test_streamscal_panels_shared_clim_and_gap():
     )
     assert len(axs) == 2
     assert axs[0]._pivpy_mappable.get_clim() == axs[1]._pivpy_mappable.get_clim()
+    assert axs[0]._pivpy_mappable.get_clim()[0] == 0.0  # speed shared scale is zero-based
+    assert axs[0]._pivpy_mappable.cmap.name == "inferno"
     p0, p1 = axs[0].get_position(), axs[1].get_position()
     assert p1.x0 > p0.x1  # white gap between panels
     assert abs(p1.x1 - 1.0) < 1e-9 and p0.x0 == 0.0  # packed edge to edge

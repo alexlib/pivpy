@@ -68,7 +68,7 @@ fig.savefig("flow.png", dpi=300)
 What the defaults do:
 
 - The scalar (and `u`, `v`) are cubic-spline upsampled 4x, so a coarse PIV grid gives smooth colour and smooth streamline curvature (`upsample=1` turns this off).
-- Colour limits are symmetric about zero for signed fields such as vorticity, and the 1st-99th percentile range otherwise, so one outlier vector does not wash out the figure (`clim=`, `center=`, `percentile=`).
+- Colour limits are symmetric about zero for signed fields such as vorticity, `(0, p99)` for speed/KE, and the 1st-99th percentile range otherwise, so one outlier vector does not wash out the figure (`clim=`, `center=`, `percentile=`). The default colormap follows the quantity: `RdBu_r` for signed fields, `inferno` for speed/KE (pass `cmap="RdBu"` for the reverse vorticity convention, negative-in-red).
 - `smooth=1.0` applies a NaN-aware Gaussian to the scalar; invalid vectors (`chc == 0`) are masked, not drawn through.
 - Streamlines are opaque black, `linewidth=0.6`, `density=2.6`, with `arrowsize=1.1`. Use `density=1.5` for a lighter figure.
 - The figure takes the data aspect ratio and the axes fill the canvas. `axes=True` adds ticks and labels, `colorbar=True` adds a colorbar.
@@ -89,6 +89,34 @@ fig, axs = graphics.streamscal_panels(
 ![Two panels](_static/streamscal_panels.png){ width="90%" }
 
 `clim="shared"` (default) pools all panels for one robust range, `clim=None` autoscales each panel, and a `(vmin, vmax)` tuple fixes it. `colorbar=True` adds one shared colorbar. Extra keyword arguments go to `streamscal`.
+
+### Journal-style 2x3 panel figure (raw vectors | speed | vorticity)
+
+`examples/publication_panel_figure.py` reproduces a common journal layout -- two
+conditions (rows) x dense raw vectors / speed / vorticity (columns), shared
+horizontal colourbars with `extend=` arrow ends, panel and row labels, and a
+physical scale bar -- end to end. The per-panel calls are:
+
+```python
+# (a)/(b) every vector as a headless blue streak (headwidth forwarded to quiver)
+ds.piv.plot(background=None, streamlines=False, skip=1, arrow_color="#1577e0",
+            arrow_scale=med_speed / dx, headwidth=0, headlength=0, ax=ax)
+ax.set_axis_off()
+
+# (c)/(d) speed on inferno under white streamlines, one shared scale
+graphics.streamscal(ds, ax=ax, scalar="speed", cmap="inferno", clim=(0, 45),
+                    streamline_color="white", density=1.7,
+                    arrowsize=0.85, arrowstyle="-|>")
+
+# (e)/(f) vorticity, negative-in-red convention, black streamlines
+graphics.streamscal(ds, ax=ax, scalar="vorticity", cmap="RdBu", clim=(-1, 1),
+                    streamline_color="black", density=1.7,
+                    arrowsize=0.85, arrowstyle="-|>")
+```
+
+Horizontal shared colourbars are drawn with plain matplotlib from the mappable
+`streamscal` stores on each axes (`ax._pivpy_mappable`):
+`fig.colorbar(mesh, cax=cax, orientation="horizontal", extend="both")`.
 
 ## High-Level Plotting (`ds.piv.plot`)
 

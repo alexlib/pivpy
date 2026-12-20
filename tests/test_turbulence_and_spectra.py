@@ -139,3 +139,33 @@ def test_dissipation_rate_methods():
     # vec2scal dissipation integration
     ds_v2s = ds.copy(deep=True).piv.vec2scal("dissipation", name="diss")
     assert "diss" in ds_v2s.data_vars
+
+
+def test_structure_function_signed_masked_shear_and_dask():
+    import xarray as xr
+
+    from pivpy.schema import build_dataset
+
+    x, y = [0, 2], [0, 1, 2]
+    u = np.repeat(np.asarray(y)[:, None], 2, axis=1)
+    ds = build_dataset(x, y, u, np.zeros_like(u), chc=[[1, 1], [1, 1], [1, 0]])
+    reverse = ds.isel(y=slice(None, None, -1)).chunk({"y": 2})
+    result = reverse.piv.structure_function("y", order=3, lags=[1, 2], absolute=False)
+    np.testing.assert_array_equal(result.pair_count, [3, 1])
+    np.testing.assert_array_equal(result.separation, [1, 2])
+    np.testing.assert_array_equal(result.longitudinal, [0, 0])
+    np.testing.assert_array_equal(result.transverse, [-1, -8])
+    xr.testing.assert_identical(
+        result.compute(),
+        ds.piv.structure_function("y", order=3, lags=[1, 2], absolute=False),
+    )
+
+
+def test_structure_function_counts_zero_and_excludes_nonfinite_pairs():
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset([0, 1, 2], [0], [[1, 1, np.nan]], [[0, 0, 0]])
+    result = ds.piv.structure_function(lags=[1, 2])
+    np.testing.assert_array_equal(result.pair_count, [1, 0])
+    np.testing.assert_allclose(result.longitudinal, [0, np.nan])
+    np.testing.assert_allclose(result.transverse, [0, np.nan])

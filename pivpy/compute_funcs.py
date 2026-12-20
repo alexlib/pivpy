@@ -3297,6 +3297,71 @@ def ssf(s: xr.Dataset, dim: int | str = 1, *opts: str) -> xr.Dataset:
     )
 
 
+def structure_function(
+    ds: xr.Dataset,
+    dim: str = "x",
+    *,
+    order: int = 2,
+    lags=None,
+    absolute: bool = True,
+) -> xr.Dataset:
+    """Calculate direct moments of in-plane velocity increments on a uniform grid."""
+    if dim not in ("x", "y") or dim not in ds.coords:
+        raise ValueError("dim must be an available spatial coordinate, x or y")
+    if not isinstance(order, (int, np.integer)) or not 1 <= order <= 30:
+        raise ValueError("order must be an integer from 1 through 30")
+
+    steps = np.diff(ds[dim].values)
+    if (
+        steps.size == 0
+        or not np.isfinite(steps).all()
+        or steps[0] == 0
+        or not np.allclose(steps, steps[0], rtol=1e-5, atol=0)
+    ):
+        raise ValueError(f"{dim} must be uniformly spaced with at least two points")
+    if steps[0] < 0:
+        ds = ds.isel({dim: slice(None, None, -1)})
+
+    if lags is None:
+        lags = np.arange(1, min(32, ds.sizes[dim] - 1) + 1)
+    lags = np.atleast_1d(lags)
+    if (
+        lags.ndim != 1
+        or not lags.size
+        or not np.issubdtype(lags.dtype, np.integer)
+        or (lags < 1).any()
+        or (lags >= ds.sizes[dim]).any()
+    ):
+        raise ValueError(f"lags must be positive integers smaller than the {dim} axis")
+
+    u, v = ds["u"], ds["v"]
+    longitudinal, transverse = (u, v) if dim == "x" else (v, -u)
+    valid = np.isfinite(u) & np.isfinite(v)
+    if "chc" in ds:
+        valid = valid & (ds["chc"] > 0)
+
+    fields = xr.Dataset({"longitudinal": longitudinal, "transverse": transverse})
+    moments = []
+    for lag in lags:
+        lag = int(lag)
+        pairs = valid & valid.shift({dim: -lag}, fill_value=False)
+        increments = (fields.shift({dim: -lag}) - fields).where(pairs)
+        if absolute:
+            increments = abs(increments)
+        count = pairs.sum()
+        moment = (increments**order).sum(skipna=True) / count.where(count > 0)
+        moments.append(moment.assign(pair_count=count))
+
+    result = xr.concat(moments, dim=xr.IndexVariable("lag", lags))
+    result = result.assign_coords(separation=("lag", lags * abs(steps[0])))
+    result.separation.attrs.update(units=ds[dim].attrs.get("units", ""))
+    result.attrs.update(direction=dim, order=int(order), absolute=bool(absolute))
+    for name, field in (("longitudinal", longitudinal), ("transverse", transverse)):
+        if units := field.attrs.get("units"):
+            result[name].attrs["units"] = f"({units})^{order}"
+    return result
+
+
 def vsf(v: xr.Dataset, *opts: str) -> xr.Dataset:
     """Structure functions of a vector field (PIVMAT-inspired)."""
 

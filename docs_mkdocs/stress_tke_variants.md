@@ -17,3 +17,19 @@ fig, axes = stress_std_disp(std)
 ```
 
 ![Stress and TKE variants](stress_tke_variants.png)
+
+## Velocity structure functions
+
+Use the direct moments of velocity increments to see how fluctuations vary
+with separation along one grid axis.
+
+```python
+moments = ds.piv.structure_function("x", order=2, lags=[1, 2, 4])
+moments["longitudinal"].plot(x="separation")
+```
+
+The result gives longitudinal and transverse moments, the separation in
+coordinate units, and the count of contributing pairs. It omits invalid or
+non-finite endpoints and includes valid zero increments. Use `absolute=False`
+for signed moments. For a separation along y, the positive transverse
+direction is −x. The selected coordinate must be uniformly spaced.

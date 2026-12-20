@@ -1382,7 +1382,11 @@ class NetCDFReader(PIVReader):
         v = _ensure_yxt(v0)
         chc = _ensure_yxt(chc0)
 
-        return build_dataset(
+        extra = {}
+        if "w" in ds0.data_vars and ds0.w.dims == u0.dims:
+            extra["w"] = _ensure_yxt(ds0.w).values
+
+        ds = build_dataset(
             xcoord if xcoord is not None else np.arange(u.sizes["x"]),
             ycoord if ycoord is not None else np.arange(u.sizes["y"]),
             u.values,
@@ -1391,7 +1395,24 @@ class NetCDFReader(PIVReader):
             t=tcoord,
             delta_t=float(ds0.attrs.get("delta_t", DELTA_T)),
             files=[str(path)],
+            **extra,
         )
+        ds.attrs = {**ds0.attrs, **ds.attrs}
+        sources = {"u": u0, "v": v0, "chc": chc0}
+        for key, aliases in (
+            ("x", ("x", "grid_n")),
+            ("y", ("y", "grid_z")),
+            ("t", ("t",)),
+        ):
+            source = next((name for name in aliases if name in ds0.variables), None)
+            if source is not None:
+                sources[key] = ds0[source]
+        if "w" in extra:
+            sources["w"] = ds0.w
+        for key, source in sources.items():
+            ds[key].attrs = dict(source.attrs)
+        ds.set_close(ds0.close)
+        return set_default_attrs(ds)
 
 
 class ZarrReader(PIVReader):

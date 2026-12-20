@@ -35,26 +35,50 @@ SCHEMA_VERSION = "1"
 STANDARD_NAMES = {
     "u": "u_velocity",
     "v": "v_velocity",
+    "w": "w_velocity",
     "chc": "validity_flag",
 }
 
 
-def set_default_attrs(dataset: xr.Dataset) -> xr.Dataset:
-    """Apply default units/standard_name/global attrs (sets missing only)."""
-    ds = dataset
+LONG_NAMES = {
+    "x": "X position",
+    "y": "Y position",
+    "t": "Frame or time coordinate",
+    "chc": "PIV vector validity",
+}
 
-    if "x" in ds:
-        ds["x"].attrs.setdefault("units", POS_UNITS)
-    if "y" in ds:
-        ds["y"].attrs.setdefault("units", POS_UNITS)
-    if "t" in ds:
-        ds["t"].attrs.setdefault("units", TIME_UNITS)
-    for var in ("u", "v"):
+
+def set_default_attrs(dataset: xr.Dataset) -> xr.Dataset:
+    """Fill missing coordinate, variable, and dataset metadata."""
+    ds = dataset
+    legacy = ds.attrs.get("units")
+    if isinstance(legacy, np.ndarray):
+        legacy = legacy.tolist()
+    if (
+        isinstance(legacy, (list, tuple))
+        and len(legacy) == 4
+        and all(isinstance(unit, str) and unit.strip() for unit in legacy)
+    ):
+        for var, unit in zip(("x", "y", "u", "v"), legacy, strict=True):
+            if var in ds:
+                ds[var].attrs.setdefault("units", unit)
+
+    for var, units in (("x", POS_UNITS), ("y", POS_UNITS), ("t", TIME_UNITS)):
         if var in ds:
-            ds[var].attrs.setdefault("units", VEL_UNITS)
-            ds[var].attrs.setdefault("standard_name", STANDARD_NAMES[var])
+            ds[var].attrs.setdefault("units", units)
+            ds[var].attrs.setdefault("long_name", LONG_NAMES[var])
+
+    for var, label in (("u", "X vector component"), ("v", "Y vector component")):
+        if var in ds:
+            attrs = ds[var].attrs
+            attrs.setdefault("units", VEL_UNITS)
+            attrs.setdefault("standard_name", STANDARD_NAMES[var])
+            attrs.setdefault("long_name", label)
+    if "w" in ds and ds.w.attrs.get("standard_name") == STANDARD_NAMES["w"]:
+        ds.w.attrs.setdefault("long_name", "Out-of-plane vector component")
     if "chc" in ds:
-        ds["chc"].attrs.setdefault("standard_name", STANDARD_NAMES["chc"])
+        ds.chc.attrs.setdefault("standard_name", STANDARD_NAMES["chc"])
+        ds.chc.attrs.setdefault("long_name", LONG_NAMES["chc"])
 
     ds.attrs.setdefault("delta_t", float(DELTA_T))
     ds.attrs.setdefault("files", [])

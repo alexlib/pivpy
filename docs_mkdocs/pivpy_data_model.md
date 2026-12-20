@@ -148,6 +148,17 @@ the coordinate ordering.
 
 ## Metadata (attrs)
 
+Coordinate and variable attributes describe the arrays themselves. Use
+`ds.x.attrs["units"]` and `ds.y.attrs["units"]` for position, and
+`ds.u.attrs["units"]` and `ds.v.attrs["units"]` for the vector components.
+Use `long_name` to distinguish displacement from velocity when the reader knows
+which quantity it loaded. A stereo reader can identify the out-of-plane component
+with `ds.w.attrs["standard_name"] = "w_velocity"`.
+
+When an older dataset has a four-element `ds.attrs["units"]` list in
+`x, y, u, v` order, PIVPy uses it to fill missing variable units. Explicit variable
+attributes take precedence. This copies metadata without rescaling the data.
+
 PIVPy stores dataset-level metadata in `ds.attrs`.
 Not every reader populates the same keys, but you will often see entries like:
 

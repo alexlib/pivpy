@@ -910,3 +910,26 @@ def test_coords_from_mesh_requires_2d():
 
     with pytest.raises(ValueError, match="Expected 2D mesh"):
         io._coords_from_mesh(np.arange(3), np.arange(3))
+
+
+def test_insight_header_separates_columns_and_vendor_metadata(tmp_path):
+    file = tmp_path / "Run000042.vec"
+    file.write_text(
+        '\nTITLE="D:\\Experiments\\VARIABLES= fake.vec" '
+        'VARIABLES = "X mm", "Y cm", "U m/s", "V cm/s", "CHC" '
+        'DATASETAUXDATA Note="ZONE inside value = yes" '
+        'DATASETAUXDATA MicrosecondsPerDeltaT="5e1" ZONE J=1, I=2, F=POINT\n'
+        "0,0,1,2,1\n1,0,3,4,1\n",
+        encoding="utf-8",
+    )
+
+    variables, units, rows, cols, dt, frame, _ = io.parse_header(file)
+    assert variables == ["X", "Y", "U", "V", "CHC"]
+    assert units == ["mm", "cm", "m/s", "cm/s", ""]
+    assert (rows, cols, dt, frame) == (1, 2, 50, 42)
+
+    ds = io.read_piv(file)
+    assert [ds[k].attrs["units"] for k in ("x", "y", "u", "v")] == units[:4]
+    assert ds.attrs["insight_Note"] == "ZONE inside value = yes"
+    assert ds.attrs["insight_MicrosecondsPerDeltaT"] == "5e1"
+    np.testing.assert_array_equal(ds.u.values.ravel(), [1, 3])

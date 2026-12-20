@@ -199,7 +199,7 @@ def test_multi_frame_wp3_pipeline():
     """Verify complete filtering, outlier cleaning, gradient tensor on multi-frame datasets."""
     from pivpy.synthetic import multivortex
 
-    ds = multivortex(n_frames=4, n=33, n_vortices=3)
+    ds = multivortex(n_frames=4, n=33, n_vortices=3, seed=0)
     u_orig = ds["u"].values[10, 10, 2]
 
     # Inject outlier in frame 2

@@ -55,5 +55,5 @@ prior art.
 ## Tutorials
 
 - [Tutorial](tutorial.md) (marimo notebook)
-- [uPrime pipe-expansion tutorial](uprime_pipe_expansion.md) (marimo notebook with experimental PIV data)
+- [Turbulence analysis](turbulence_analysis.md) (marimo notebook with synthetic PIV data)
 - [PIVPy tutorial](pivpy_tutorial.md) (written tutorial)

@@ -299,6 +299,9 @@ With `uv`:
 
 - [PIVPy on GitHub Pages](https://alexlib.github.io/pivpy) (MkDocs, with live interactive marimo notebooks)
 - [PIVPy on ReadTheDocs](http://pivpy.readthedocs.io) (mirrors the same MkDocs documentation)
+- [Turbulence analysis tutorial](https://alexlib.github.io/pivpy/turbulence_analysis/) explores
+  synthetic stereo and time-resolved planar data with PIVPy. From the repository root, run
+  `uv run python -m marimo edit examples/notebooks/Turbulence_Analysis.py`.
 
 ## Related work and inspiration
 

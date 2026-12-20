@@ -3,6 +3,9 @@
 A live, editable [marimo](https://marimo.io) notebook, embedded via the
 [marimo.app](https://marimo.app) playground.
 
+For a worked example with synthetic stereo and time-resolved planar PIV, see the
+[turbulence analysis notebook](turbulence_analysis.md).
+
 !!! note "From the original PIVPy tutorial"
     This is what the classic `averf()` + `showf()` workflow produced -- a
     colored quiver plot of a mean flow field, computed by averaging a

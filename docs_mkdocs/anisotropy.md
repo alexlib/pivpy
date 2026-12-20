@@ -16,3 +16,6 @@ fig, ax = anisotropy_disp(inv)
 ```
 
 ![Anisotropy](anisotropy.png)
+
+The [turbulence analysis tutorial](turbulence_analysis.md) builds the full
+three-component tensor from PIVPy Reynolds stresses on a synthetic stereo field.

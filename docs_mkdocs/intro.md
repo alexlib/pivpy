@@ -55,4 +55,5 @@ prior art.
 ## Tutorials
 
 - [Tutorial](tutorial.md) (marimo notebook)
+- [Turbulence analysis](turbulence_analysis.md) (marimo notebook with synthetic PIV data)
 - [PIVPy tutorial](pivpy_tutorial.md) (written tutorial)

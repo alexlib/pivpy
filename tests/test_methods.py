@@ -675,3 +675,39 @@ def test_clip_keep_attrs_false():
     # Attributes should be removed
     assert len(clipped.attrs) == 0
     assert len(clipped["u"].attrs) == 0
+
+
+def test_calibrate_pixels_preserves_measurement_timing_and_input():
+    import xarray as xr
+
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset(
+        [0, 5], [0], [[1, 2]], [[1, 2]], chc=[[1, 0]], t=[42], delta_t=0.01
+    )
+    before = ds.copy(deep=True)
+    out = ds.piv.calibrate_pixels(50, 50e-6, pixels_per_mm_y=100, origin_m=(0, -0.001))
+
+    np.testing.assert_allclose(out.x, [0, 0.0001])
+    np.testing.assert_allclose(out.y, [-0.001])
+    np.testing.assert_allclose(out.u.values.ravel(), [0.4, 0.8])
+    np.testing.assert_allclose(out.v.values.ravel(), [0.2, 0.4])
+    np.testing.assert_array_equal(out.chc.values, ds.chc.values)
+    xr.testing.assert_identical(out.t, ds.t)
+    assert out.attrs["delta_t"] == 0.01
+    assert out.x.attrs["units"] == "m"
+    assert out.u.attrs["units"] == "m/s"
+    xr.testing.assert_identical(ds, before)
+    with pytest.raises(ValueError, match="must be in pixels"):
+        out.piv.calibrate_pixels(50, 50e-6)
+
+
+def test_calibrate_pixels_stereo_component():
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset([0], [0], [[1]], [[2]], w=[[3]])
+    ds.w.attrs.update(units="pix/pair", standard_name="w_velocity")
+    with pytest.raises(ValueError, match="pixels_per_mm_w"):
+        ds.piv.calibrate_pixels(50, 50e-6)
+    out = ds.piv.calibrate_pixels(50, 50e-6, pixels_per_mm_w=100)
+    assert np.isclose(out.w.item(), 0.6)

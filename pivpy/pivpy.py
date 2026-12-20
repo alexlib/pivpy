@@ -3273,6 +3273,76 @@ class PIVAccessor:
 
         return self._obj
 
+    def calibrate_pixels(
+        self,
+        pixels_per_mm: float,
+        pair_dt_s: float,
+        *,
+        pixels_per_mm_y: float | None = None,
+        pixels_per_mm_w: float | None = None,
+        origin_m: tuple[float, float] = (0.0, 0.0),
+    ) -> xr.Dataset:
+        """Convert pixel coordinates and displacements per image pair to SI.
+
+        `pixels_per_mm` calibrates x and u. The same factor applies to y and v
+        unless `pixels_per_mm_y` is supplied. Supply `pixels_per_mm_w` to
+        calibrate a stereo displacement named w. For a labeled w velocity
+        component the factor is required.
+
+        `origin_m` is the offset added after converting x and y to metres.
+        `pair_dt_s` is the separation between the images within a PIV pair.
+        The frame coordinate, its interval metadata, and validity flags are
+        preserved. Compute derived fields after applying the calibration.
+        """
+        ds = self._obj
+        scale_y = pixels_per_mm if pixels_per_mm_y is None else pixels_per_mm_y
+        scales = {"x": pixels_per_mm, "y": scale_y}
+        x_offset, y_offset = origin_m
+        if not np.isfinite([x_offset, y_offset]).all():
+            raise ValueError("origin_m must contain finite offsets in metres")
+        displacement_scales = {"u": pixels_per_mm, "v": scale_y}
+        labeled_w = "w" in ds and ds.w.attrs.get("standard_name") == "w_velocity"
+        if pixels_per_mm_w is not None:
+            if "w" not in ds.data_vars:
+                raise ValueError("pixels_per_mm_w requires a w displacement")
+            displacement_scales["w"] = pixels_per_mm_w
+        elif labeled_w:
+            raise ValueError("Supply pixels_per_mm_w for the stereo component")
+
+        calibration = [pair_dt_s, *scales.values(), *displacement_scales.values()]
+        if not np.isfinite(calibration).all() or min(calibration) <= 0:
+            raise ValueError("Pixel scales and pair_dt_s must be finite and positive")
+
+        pixel_units = {"pix", "px", "pixel", "pixels"}
+        for key in scales:
+            if key not in ds.coords or ds[key].dims != (key,):
+                raise ValueError(f"Expected a one-dimensional {key} coordinate")
+            if ds[key].attrs.get("units", "").lower() not in pixel_units:
+                raise ValueError(f"{key} must be in pixels")
+        for key in displacement_scales:
+            units = ds[key].attrs.get("units", "").lower()
+            if units.removesuffix("/pair").removesuffix("/frame") not in pixel_units:
+                raise ValueError(f"{key} must be a displacement in pixels per pair")
+
+        out = ds.copy(deep=False)
+        for key, scale in displacement_scales.items():
+            calibrated = ds[key] / (1000 * scale * pair_dt_s)
+            axis = {"u": "X", "v": "Y", "w": "Out-of-plane"}[key]
+            out[key] = calibrated.assign_attrs(
+                {
+                    **ds[key].attrs,
+                    "units": "m/s",
+                    "standard_name": f"{key}_velocity",
+                    "long_name": f"{axis} velocity component",
+                }
+            )
+        for key, offset in zip(scales, (x_offset, y_offset), strict=True):
+            calibrated = ds[key] / (1000 * scales[key]) + offset
+            out = out.assign_coords(
+                {key: calibrated.assign_attrs({**ds[key].attrs, "units": "m"})}
+            )
+        return out
+
     def rotate(self, theta: float = 0.0):
         """Rotates the coordinate system and velocity field
 

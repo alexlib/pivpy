@@ -243,15 +243,38 @@ Render publication-ready vector fields and flow trajectories with customizable d
     ![Streamlines over u, strong and weak separation](_static/gallery/streamscal_separated_flow.png){ width="90%" }
 
 === "Interactive Movie & Animation"
-    High-performance animation updating vector artists (`quiver.set_UVC`) in place, exportable to `.mp4` or `.gif`.
+    Use the same vorticity limits for the entire clip so that a color represents
+    the same vorticity in every frame.
 
     ```python
-    # Interactive FuncAnimation
-    anim = ds.piv.animate(background="vorticity", skip=2, interval=60)
+    from pivpy import synthetic
 
-    # Direct video exporter
-    ds.piv.to_movie("vortex_wake.mp4", background="vorticity", fps=15)
+    ds = synthetic.multivortex(n_frames=16, n=64, n_vortices=6, seed=42)
+    ds = ds.piv.vorticity(name="vorticity")
+    limit = float(abs(ds["vorticity"]).max())
+    limits = (-limit, limit)
+
+    # Preview arrows over vorticity, then export the combined field.
+    anim = ds.piv.animate(background="vorticity", clim=limits, skip=2, interval=100)
+    ds.piv.to_movie(
+        "vortex_vectors.gif", background="vorticity", clim=limits, cmap="RdBu_r", fps=10
+    )
+
+    # Export the same vorticity field without arrows.
+    ds.piv.to_movie(
+        "vortex_scalar.gif", show="scalar", scalar="vorticity",
+        clim=limits, cmap="RdBu_r", fps=10
+    )
     ```
+
+    GIF export uses Pillow. Use an `.mp4` filename if FFmpeg is installed.
+    The `t` axis determines the order of the frames. Playback `fps` sets how quickly
+    the exported clip runs, and `interval` sets the preview delay in milliseconds.
+    Neither sets the interval between PIV measurements.
+
+    For a custom layout, such as a field beside a probe trace, see the
+    [xmovie custom-plot example](https://xmovie.readthedocs.io/en/latest/examples/quickstart.html#user-provided).
+    Set `framedim="t"` for a PIVPy dataset.
 
 ---
 

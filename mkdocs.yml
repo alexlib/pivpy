@@ -22,6 +22,7 @@ nav:
   - Visualization: pivpy_visualization.md
   - Notebook: notebook.md
   - Interactive tutorial: tutorial.md
+  - uPrime pipe-expansion tutorial: uprime_pipe_expansion.md
   - Explore: explore.md
   - Written tutorial: pivpy_tutorial.md
   - FAQ: pivpy_faq.md

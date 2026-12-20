@@ -299,6 +299,9 @@ With `uv`:
 
 - [PIVPy on GitHub Pages](https://alexlib.github.io/pivpy) (MkDocs, with live interactive marimo notebooks)
 - [PIVPy on ReadTheDocs](http://pivpy.readthedocs.io) (mirrors the same MkDocs documentation)
+- [Pipe-expansion PIV tutorial](https://alexlib.github.io/pivpy/uprime_pipe_expansion/) explores the
+  uPrime stereo and high-speed planar sample with PIVPy. From the repository root, run
+  `uv run python -m marimo edit examples/notebooks/UPrime_Pipe_Expansion.py`.
 
 ## Related work and inspiration
 

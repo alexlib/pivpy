@@ -16,3 +16,6 @@ fig, ax = anisotropy_disp(inv)
 ```
 
 ![Anisotropy](anisotropy.png)
+
+The [uPrime pipe-expansion tutorial](uprime_pipe_expansion.md) builds the full
+three-component tensor from PIVPy Reynolds stresses measured by stereo PIV.

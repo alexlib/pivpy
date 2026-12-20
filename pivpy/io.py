@@ -499,10 +499,12 @@ class OpenPIVReader(PIVReader):
 
     def read_metadata(self, filepath: Any) -> PIVMetadata:
         path = _to_path(filepath)
+        data = np.loadtxt(path, comments="#", ndmin=2)
+        return self._metadata_from_table(path, data)
+
+    @staticmethod
+    def _metadata_from_table(path: pathlib.Path, data: np.ndarray) -> PIVMetadata:
         frame = _extract_frame_number(path)
-        data = np.loadtxt(path, comments="#")
-        if data.ndim == 1:
-            data = data[None, :]
         cols = len(np.unique(data[:, 0]))
         rows = len(np.unique(data[:, 1]))
         return PIVMetadata(
@@ -518,12 +520,10 @@ class OpenPIVReader(PIVReader):
 
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:
         path = _to_path(filepath)
-        md = self.read_metadata(path)
+        data = np.loadtxt(path, comments="#", ndmin=2)
+        md = self._metadata_from_table(path, data)
         if frame is None:
             frame = md.frame
-        data = np.loadtxt(path, comments="#")
-        if data.ndim == 1:
-            data = data[None, :]
         xcol, ycol, ucol, vcol = data[:, 0], data[:, 1], data[:, 2], data[:, 3]
         chc = data[:, 4] if data.shape[1] >= 5 else np.ones_like(ucol)
         mask = data[:, 5] if data.shape[1] >= 6 else None

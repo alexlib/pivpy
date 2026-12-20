@@ -568,6 +568,28 @@ def test_read_directory_multiple_files():
     assert dataset.attrs["delta_t"] == 2000.0
 
 
+def test_read_directory_parses_each_openpiv_table_once(tmp_path, monkeypatch):
+    files = [tmp_path / "B0001.txt", tmp_path / "B0002.txt"]
+    files[0].write_text("0 0 1 2 1\n1 0 3 4 1\n")
+    files[1].write_text("0 0 5 6 1 1\n1 0 7 8 1 0\n")
+
+    loadtxt = np.loadtxt
+    parsed_files = []
+
+    def record_loadtxt(filepath, **kwargs):
+        parsed_files.append(filepath)
+        return loadtxt(filepath, **kwargs)
+
+    monkeypatch.setattr(np, "loadtxt", record_loadtxt)
+
+    ds = io.read_directory(tmp_path, pattern="*.txt")
+
+    assert parsed_files == files
+    np.testing.assert_array_equal(ds.t, [0, 1])
+    np.testing.assert_array_equal(ds.u.values, [[[1, 5], [3, 0]]])
+    np.testing.assert_array_equal(ds.chc.values, [[[1, 1], [1, 0]]])
+
+
 def test_read_directory_empty_raises_error():
     """Test read_directory raises error for no matching files"""
     import tempfile

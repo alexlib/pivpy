@@ -3392,24 +3392,34 @@ def structure_function(
     dim: str = "x",
     *,
     order: int = 2,
-    lags=None,
+    lags: Sequence[int] | int | None = None,
     absolute: bool = True,
 ) -> xr.Dataset:
     """Calculate direct moments of in-plane velocity increments on a uniform grid."""
-    if dim not in ("x", "y") or dim not in ds.coords:
-        raise ValueError("dim must be an available spatial coordinate, x or y")
-    if not isinstance(order, (int, np.integer)) or not 1 <= order <= 30:
+    if dim not in ("x", "y") or dim not in ds.coords or ds[dim].dims != (dim,):
+        raise ValueError("dim must be a one-dimensional spatial coordinate, x or y")
+    if (
+        isinstance(order, bool)
+        or not isinstance(order, (int, np.integer))
+        or not 1 <= order <= 30
+    ):
         raise ValueError("order must be an integer from 1 through 30")
 
-    steps = np.diff(ds[dim].values)
+    coordinate = np.asarray(ds[dim], dtype=float)
+    steps = np.diff(coordinate)
+    if not steps.size or not np.isfinite(coordinate).all():
+        raise ValueError(f"{dim} must be uniformly spaced with at least two points")
+    spacing = (coordinate[-1] - coordinate[0]) / steps.size
+    evenly_spaced = np.linspace(coordinate[0], coordinate[-1], coordinate.size)
+    # Compare positions to an ideal grid to avoid amplifying rounding in
+    # coordinates exported with limited precision.
     if (
-        steps.size == 0
-        or not np.isfinite(steps).all()
-        or steps[0] == 0
-        or not np.allclose(steps, steps[0], rtol=1e-5, atol=0)
+        spacing == 0
+        or not np.all(np.sign(steps) == np.sign(spacing))
+        or not np.allclose(coordinate, evenly_spaced, rtol=0, atol=1e-4 * abs(spacing))
     ):
         raise ValueError(f"{dim} must be uniformly spaced with at least two points")
-    if steps[0] < 0:
+    if spacing < 0:
         ds = ds.isel({dim: slice(None, None, -1)})
 
     if lags is None:
@@ -3424,30 +3434,32 @@ def structure_function(
     ):
         raise ValueError(f"lags must be positive integers smaller than the {dim} axis")
 
-    u, v = ds["u"], ds["v"]
+    u, v = ds["u"].astype(float), ds["v"].astype(float)
     longitudinal, transverse = (u, v) if dim == "x" else (v, -u)
     valid = np.isfinite(u) & np.isfinite(v)
     if "chc" in ds:
-        valid = valid & (ds["chc"] > 0)
+        valid = valid & np.isfinite(ds["chc"]) & (ds["chc"] > 0)
 
     fields = xr.Dataset({"longitudinal": longitudinal, "transverse": transverse})
     moments = []
     for lag in lags:
         lag = int(lag)
-        pairs = valid & valid.shift({dim: -lag}, fill_value=False)
-        increments = (fields.shift({dim: -lag}) - fields).where(pairs)
+        valid_pairs = valid & valid.shift({dim: -lag}, fill_value=False)
+        increments = (fields.shift({dim: -lag}) - fields).where(valid_pairs)
         if absolute:
             increments = abs(increments)
-        count = pairs.sum()
+        count = valid_pairs.sum()
         moment = (increments**order).sum(skipna=True) / count.where(count > 0)
         moments.append(moment.assign(pair_count=count))
 
     result = xr.concat(moments, dim=xr.IndexVariable("lag", lags))
-    result = result.assign_coords(separation=("lag", lags * abs(steps[0])))
+    result = result.assign_coords(separation=("lag", lags * abs(spacing)))
     result.separation.attrs.update(units=ds[dim].attrs.get("units", ""))
-    result.attrs.update(direction=dim, order=int(order), absolute=bool(absolute))
-    for name, field in (("longitudinal", longitudinal), ("transverse", transverse)):
-        if units := field.attrs.get("units"):
+    result.pair_count.attrs = {"units": "1", "long_name": "Valid velocity pair count"}
+    result.attrs.update(direction=dim, order=int(order), absolute=int(absolute))
+    components = ("u", "v") if dim == "x" else ("v", "u")
+    for name, component in zip(("longitudinal", "transverse"), components, strict=True):
+        if units := ds[component].attrs.get("units"):
             result[name].attrs["units"] = f"({units})^{order}"
     return result
 

@@ -33,3 +33,12 @@ coordinate units, and the count of contributing pairs. It omits invalid or
 non-finite endpoints and includes valid zero increments. Use `absolute=False`
 for signed moments. For a separation along y, the positive transverse
 direction is −x. The selected coordinate must be uniformly spaced.
+
+A lag of 4 pairs points four grid cells apart. The `separation` coordinate
+converts that lag using the spacing and units of the selected axis. For example,
+a 0.5 mm grid spacing gives a 2 mm separation. The calculation pools valid
+pairs over the spatial grid and over frames. A lag with no valid pairs reports a
+count of zero and a missing moment. Signed increments are the value at the
+higher coordinate minus the value at the lower coordinate, including for a
+dataset stored with descending coordinates. Choose an integer moment order
+from 1 through 30. Higher orders can be sensitive to a few large increments.

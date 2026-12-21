@@ -301,7 +301,8 @@ def _insight_header_sections(header: str) -> dict[str, list[str]]:
     unquoted = re.sub(r'"[^"]*"', lambda match: " " * len(match[0]), header)
     markers = list(
         re.finditer(
-            r"\b(TITLE\s*=|VARIABLES\s*=|DATASETAUXDATA\b|ZONE\b)",
+            r"\b(?:(DATASETAUXDATA)\s+[\w.-]+\s*=|"
+            r"(TITLE|VARIABLES)\s*=|(ZONE)\b(?!\s*=))",
             unquoted,
             re.IGNORECASE,
         )
@@ -309,8 +310,9 @@ def _insight_header_sections(header: str) -> dict[str, list[str]]:
     sections: dict[str, list[str]] = {}
     for index, marker in enumerate(markers):
         end = markers[index + 1].start() if index + 1 < len(markers) else len(header)
-        name = marker[0].rstrip("=").strip().upper()
-        sections.setdefault(name, []).append(header[marker.end() : end])
+        group = marker.lastindex
+        name = marker[group].upper()
+        sections.setdefault(name, []).append(header[marker.end(group) : end])
     return sections
 
 
@@ -319,8 +321,41 @@ def _insight_aux_data(sections: dict[str, list[str]]) -> dict[str, str]:
     return {
         key: value
         for section in auxiliaries
-        for key, value in re.findall(r'([\w.]+)\s*=\s*"([^"]*)"', section)
+        for key, value in re.findall(r'([\w.-]+)\s*=\s*"([^"]*)"', section)
     }
+
+
+def _parse_insight_header(header_line: str, path: pathlib.Path):
+    sections = _insight_header_sections(header_line)
+    labels = re.findall(r'"([^"]*)"', " ".join(sections.get("VARIABLES", [])))
+    if (
+        len(labels) < 4
+        or any(not label.strip() for label in labels)
+        or "ZONE" not in sections
+    ):
+        raise ValueError(f"{path}: Insight header needs VARIABLES and ZONE sections")
+    names_and_units = [label.strip().split(maxsplit=1) for label in labels]
+    variables = [parts[0] for parts in names_and_units]
+    units = [parts[1] if len(parts) > 1 else "" for parts in names_and_units]
+
+    zone = re.sub(r'"[^"]*"', "", " ".join(sections["ZONE"]))
+    dimensions = {}
+    for axis in ("I", "J"):
+        match = re.search(rf"\b{axis}\s*=\s*([^,\s]*)", zone, re.IGNORECASE)
+        if match is not None:
+            if re.fullmatch(r"[0-9]+", match[1]) is None or int(match[1]) < 1:
+                raise ValueError(
+                    f"{path}: invalid Insight ZONE dimension {axis}={match[1]}"
+                )
+            dimensions[axis] = int(match[1])
+    aux = _insight_aux_data(sections)
+    try:
+        delta_t = float(aux.get("MicrosecondsPerDeltaT", DELTA_T))
+    except ValueError:
+        delta_t = DELTA_T
+    if not np.isfinite(delta_t) or delta_t < 0:
+        delta_t = DELTA_T
+    return variables, units, dimensions.get("J"), dimensions.get("I"), delta_t, aux
 
 
 def parse_header(filepath: Any):
@@ -344,23 +379,9 @@ def parse_header(filepath: Any):
     frame = _extract_frame_number(path)
 
     if re.match(r"\s*TITLE\s*=", header_line, re.IGNORECASE):
-        sections = _insight_header_sections(header_line)
-        labels = re.findall(r'"([^"]+)"', " ".join(sections.get("VARIABLES", [])))
-        if len(labels) < 4 or "ZONE" not in sections:
-            raise ValueError(
-                f"{path}: Insight header needs VARIABLES and ZONE sections"
-            )
-        names_and_units = [label.strip().split(maxsplit=1) for label in labels]
-        variables = [parts[0] for parts in names_and_units]
-        units = [parts[1] if len(parts) > 1 else "" for parts in names_and_units]
-
-        zone = " ".join(sections["ZONE"])
-        cols_match = re.search(r"\bI\s*=\s*(\d+)", zone, re.IGNORECASE)
-        rows_match = re.search(r"\bJ\s*=\s*(\d+)", zone, re.IGNORECASE)
-        cols = int(cols_match[1]) if cols_match else None
-        rows = int(rows_match[1]) if rows_match else None
-        aux = _insight_aux_data(sections)
-        delta_t = float(aux.get("MicrosecondsPerDeltaT", DELTA_T))
+        variables, units, rows, cols, delta_t, _ = _parse_insight_header(
+            header_line, path
+        )
         return variables, units, rows, cols, delta_t, frame, header_line
 
     if header_line.lstrip().startswith("#DaVis"):
@@ -451,13 +472,15 @@ class InsightVECReader(PIVReader):
         try:
             with path.open("r", errors="ignore") as f:
                 first = next((line for line in f if line.strip()), "")
-            sections = _insight_header_sections(first)
-            return "TITLE" in sections and "ZONE" in sections
+            return re.match(r"\s*TITLE\s*=", first, re.IGNORECASE) is not None
         except OSError:
             return False
 
     def read_metadata(self, filepath: Any) -> PIVMetadata:
-        variables, units, rows, cols, delta_t, frame, header = parse_header(filepath)
+        path = _to_path(filepath)
+        with path.open("r", errors="ignore") as stream:
+            header = next((line for line in stream if line.strip()), "")
+        variables, units, rows, cols, delta_t, aux = _parse_insight_header(header, path)
         return PIVMetadata(
             pos_units=(units[0] if units else POS_UNITS) or POS_UNITS,
             vel_units=(units[2] if len(units) > 2 else VEL_UNITS) or VEL_UNITS,
@@ -466,11 +489,11 @@ class InsightVECReader(PIVReader):
             variables=variables,
             rows=rows,
             cols=cols,
-            frame=int(frame),
+            frame=_extract_frame_number(path),
             column_units={
                 key: unit for key, unit in zip(("x", "y", "u", "v"), units) if unit
             },
-            vendor_attrs=_insight_aux_data(_insight_header_sections(header)),
+            vendor_attrs=aux,
         )
 
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:

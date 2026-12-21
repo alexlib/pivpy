@@ -162,6 +162,9 @@ from pivpy.compute_funcs import (
     stress_line_profile as cstress_line_profile,
 )
 from pivpy.compute_funcs import (
+    structure_function as cstructure_function,
+)
+from pivpy.compute_funcs import (
     subsbr as csubsbr,
 )
 from pivpy.compute_funcs import (
@@ -3081,6 +3084,24 @@ class PIVAccessor:
         (https://github.com/ajpetersen25/pyTurb).
         """
         return cmoving_average(self._obj, window=window, dim=dim)
+
+    def structure_function(
+        self,
+        dim: str = "x",
+        *,
+        order: int = 2,
+        lags: Sequence[int] | int | None = None,
+        absolute: bool = True,
+    ) -> xr.Dataset:
+        """Compute longitudinal and transverse moments of valid velocity pairs.
+
+        Separations follow the positive direction of `dim`. Each result gives
+        the physical separation and the number of pairs pooled across space
+        and time. Defaults to absolute moments and up to 32 grid lags.
+        """
+        return cstructure_function(
+            self._obj, dim, order=order, lags=lags, absolute=absolute
+        )
 
     def spatial_correlation(
         self,

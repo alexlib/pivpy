@@ -139,3 +139,79 @@ def test_dissipation_rate_methods():
     # vec2scal dissipation integration
     ds_v2s = ds.copy(deep=True).piv.vec2scal("dissipation", name="diss")
     assert "diss" in ds_v2s.data_vars
+
+
+def test_structure_function_signed_masked_shear_and_dask():
+    import xarray as xr
+
+    from pivpy.schema import build_dataset
+
+    x, y = [0, 2], [0, 1, 2]
+    u = np.repeat(np.asarray(y)[:, None], 2, axis=1)
+    ds = build_dataset(x, y, u, np.zeros_like(u), chc=[[1, 1], [1, 1], [1, 0]])
+    reverse = ds.isel(y=slice(None, None, -1))
+    reverse = reverse.assign_coords(y=reverse.y.astype("uint8")).chunk({"y": 2})
+    result = reverse.piv.structure_function("y", order=3, lags=[1, 2], absolute=False)
+    np.testing.assert_array_equal(result.pair_count, [3, 1])
+    np.testing.assert_array_equal(result.separation, [1, 2])
+    np.testing.assert_array_equal(result.longitudinal, [0, 0])
+    np.testing.assert_array_equal(result.transverse, [-1, -8])
+    xr.testing.assert_identical(
+        result.compute(),
+        ds.piv.structure_function("y", order=3, lags=[1, 2], absolute=False),
+    )
+
+
+def test_structure_function_counts_zero_and_excludes_nonfinite_pairs():
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset([0, 1, 2], [0], [[1, 1, np.nan]], [[0, 0, 0]])
+    result = ds.piv.structure_function(lags=[1, 2])
+    np.testing.assert_array_equal(result.pair_count, [1, 0])
+    np.testing.assert_allclose(result.longitudinal, [0, np.nan])
+    np.testing.assert_allclose(result.transverse, [0, np.nan])
+
+
+def test_structure_function_zarr_roundtrip_preserves_units_and_pair_counts(tmp_path):
+    import xarray as xr
+
+    from pivpy import io
+    from pivpy.schema import build_dataset
+
+    x, y = [0, 2, 4], [0, 0.5]
+    field = np.broadcast_to(np.array([0, 1, 2]), (2, 3))
+    ds = build_dataset(x, y, field, field, chc=[[1, np.inf, 1], [1, 1, 1]])
+    ds.x.attrs["units"] = "mm"
+    ds.y.attrs["units"] = "cm"
+    ds.u.attrs["units"] = "m/s"
+    target = tmp_path / "field.zarr"
+    io.save_piv(ds, target, chunks={"x": 2})
+    with io.read_piv(target, format="zarr", chunks={"x": 2}) as lazy:
+        result = lazy.piv.structure_function(lags=1)
+        assert result.transverse.chunks is not None
+        xr.testing.assert_identical(result.compute(), ds.piv.structure_function(lags=1))
+        assert result.pair_count.compute().item() == 2
+        assert result.separation.item() == 2
+        assert result.separation.attrs["units"] == "mm"
+        assert result.longitudinal.attrs["units"] == "(m/s)^2"
+        assert result.pair_count.attrs["units"] == "1"
+        result.to_netcdf(tmp_path / "moments.nc", engine="h5netcdf")
+
+
+def test_structure_function_rejects_nonuniform_coordinates():
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset([0, 1, 3], [0], [[1, 2, 3]], [[0, 0, 0]])
+    with pytest.raises(ValueError, match="uniformly spaced"):
+        ds.piv.structure_function()
+
+
+def test_structure_function_accepts_rounded_uniform_coordinates():
+    from pivpy.schema import build_dataset
+
+    x = np.arange(512, dtype=np.float32) * np.float32(0.07)
+    samples = np.ones((1, x.size))
+    ds = build_dataset(x, [0], samples, samples)
+    result = ds.piv.structure_function(lags=3)
+    np.testing.assert_allclose(result.separation, [0.21], rtol=1e-6)
+    assert result.pair_count.item() == 509

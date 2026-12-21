@@ -678,8 +678,6 @@ def test_clip_keep_attrs_false():
 
 
 def test_calibrate_pixels_preserves_measurement_timing_and_input():
-    import xarray as xr
-
     from pivpy.schema import build_dataset
 
     ds = build_dataset(
@@ -711,3 +709,27 @@ def test_calibrate_pixels_stereo_component():
         ds.piv.calibrate_pixels(50, 50e-6)
     out = ds.piv.calibrate_pixels(50, 50e-6, pixels_per_mm_w=100)
     assert np.isclose(out.w.item(), 0.6)
+
+
+def test_calibrate_pixels_reads_legacy_pair_units_and_rejects_si_velocity():
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset([0, 10], [0], [[2, 4]], [[3, 5]])
+    ds.u.attrs["units"] = "pix/dt"
+    ds.v.attrs["units"] = "px / pair"
+    calibrated = ds.piv.calibrate_pixels(50, 50e-6)
+    np.testing.assert_allclose(calibrated.u.values.ravel(), [0.8, 1.6])
+    np.testing.assert_allclose(calibrated.v.values.ravel(), [1.2, 2.0])
+
+    ds.u.attrs["units"] = "m/s"
+    with pytest.raises(ValueError, match="u must be a displacement"):
+        ds.piv.calibrate_pixels(50, 50e-6)
+
+
+def test_calibrate_pixels_does_not_relabel_a_derived_scalar():
+    from pivpy.schema import build_dataset
+
+    ds = build_dataset([0], [0], [[1]], [[2]], w=[[3]])
+    ds.w.attrs.update(units="pix", standard_name="speed")
+    with pytest.raises(ValueError, match="out-of-plane displacement"):
+        ds.piv.calibrate_pixels(50, 50e-6, pixels_per_mm_w=50)

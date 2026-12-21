@@ -238,5 +238,9 @@ calibrated = ds.piv.calibrate_pixels(pixels_per_mm=50, pair_dt_s=50e-6)
 ```
 
 At this calibration, one pixel of displacement over a pair represents 0.4 m/s.
+The method accepts displacement labels such as `pix`, `pix/pair`, and
+the legacy `pix/dt`. Supply the time between the two exposures in seconds.
+For `pix/frame` input, the frame interval in the displacement units must mean
+the separation between those exposures.
 Use `pixels_per_mm_y` for a different y calibration and `pixels_per_mm_w` for a
 stereo component. The original dataset and its frame cadence are preserved.

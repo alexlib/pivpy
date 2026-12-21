@@ -67,3 +67,36 @@ def test_imvectomovie_streams_files_and_returns_frames(tmp_path):
 def test_imvectomovie_raises_on_no_match(tmp_path):
     with pytest.raises(FileNotFoundError):
         graphics.imvectomovie(str(tmp_path / "nope_*.nc"), None, return_frames=True)
+
+
+@pytest.mark.parametrize("show", ["vector", "scalar"])
+def test_to_movie_saves_gif_with_expected_frames(tmp_path, show):
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    from pivpy import synthetic
+
+    ds = synthetic.multivortex(n_frames=3, n=24, n_vortices=2, seed=42)
+    ds = ds.piv.vorticity(name="vort")
+    limit = float(abs(ds["vort"]).max())
+    target = tmp_path / f"{show}.gif"
+    if show == "vector":
+        fig, ax = plt.subplots()
+        animation = ds.piv.animate(
+            background="vort", clim=(-limit, limit), skip=4, blur=0, ax=ax
+        )
+        try:
+            animation.save(target, writer="pillow", fps=10, dpi=60)
+        finally:
+            plt.close(fig)
+    else:
+        ds.piv.to_movie(
+            target, show=show, scalar="vort", clim=(-limit, limit), fps=10, dpi=60
+        )
+
+    with Image.open(target) as movie:
+        assert movie.n_frames == 3
+        assert movie.info["duration"] == 100
+        first = np.asarray(movie.convert("RGB"))
+        movie.seek(2)
+        assert not np.array_equal(first, np.asarray(movie.convert("RGB")))

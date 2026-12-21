@@ -250,31 +250,56 @@ Render publication-ready vector fields and flow trajectories with customizable d
     from pivpy import synthetic
 
     ds = synthetic.multivortex(n_frames=16, n=64, n_vortices=6, seed=42)
-    ds = ds.piv.vorticity(name="vorticity")
-    limit = float(abs(ds["vorticity"]).max())
+    ds = ds.piv.vorticity(name="vort")
+    limit = float(abs(ds["vort"]).max())
     limits = (-limit, limit)
 
-    # Preview arrows over vorticity, then export the combined field.
-    anim = ds.piv.animate(background="vorticity", clim=limits, skip=2, interval=100)
-    ds.piv.to_movie(
-        "vortex_vectors.gif", background="vorticity", clim=limits, cmap="RdBu_r", fps=10
+    # Preview and export the same subsampled vector animation.
+    anim = ds.piv.animate(
+        background="vort", clim=limits, cmap="RdBu_r", blur=0, skip=4, interval=100
     )
+    anim.save("vortex_vectors.gif", writer="pillow", fps=10)
 
     # Export the same vorticity field without arrows.
     ds.piv.to_movie(
-        "vortex_scalar.gif", show="scalar", scalar="vorticity",
+        "vortex_scalar.gif", show="scalar", scalar="vort",
         clim=limits, cmap="RdBu_r", fps=10
     )
     ```
 
+    For inline previews, see [Displaying in Jupyter and Marimo](pivpy_visualization.md#displaying-in-jupyter-and-marimo-notebooks).
     GIF export uses Pillow. Use an `.mp4` filename if FFmpeg is installed.
     The `t` axis determines the order of the frames. Playback `fps` sets how quickly
     the exported clip runs, and `interval` sets the preview delay in milliseconds.
     Neither sets the interval between PIV measurements.
 
-    For a custom layout, such as a field beside a probe trace, see the
-    [xmovie custom-plot example](https://xmovie.readthedocs.io/en/latest/examples/quickstart.html#user-provided).
-    Set `framedim="t"` for a PIVPy dataset.
+    To put arrows and vorticity in separate panels, install xmovie in your
+    environment and make FFmpeg available on your PATH. With the same `ds`
+    and `limits` as above, pass a custom callback and select the `t` dimension.
+
+    ```python
+    from xmovie import Movie
+
+    def plot_frame(vorticity, figure, index, *args, **kwargs):
+        vector_ax, scalar_ax = figure.subplots(1, 2)
+        frame = ds.isel(t=index)
+        frame.piv.plot(ax=vector_ax, background=None, streamlines=False, skip=4)
+        vorticity.isel(t=index).plot(
+            ax=scalar_ax, vmin=limits[0], vmax=limits[1], cmap="RdBu_r"
+        )
+        vector_ax.set_title("Velocity vectors")
+        scalar_ax.set_title("Vorticity")
+        scalar_ax.set_aspect("equal")
+        return None, None
+
+    movie = Movie(
+        ds["vort"], plotfunc=plot_frame, framedim="t",
+        vmin=limits[0], vmax=limits[1],
+    )
+    movie.save("vortex_panels.gif", framerate=10, gif_framerate=10)
+    ```
+
+    See the [xmovie custom plot guide](https://xmovie.readthedocs.io/en/latest/examples/quickstart.html#user-provided).
 
 ---
 

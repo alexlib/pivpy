@@ -499,10 +499,12 @@ class OpenPIVReader(PIVReader):
 
     def read_metadata(self, filepath: Any) -> PIVMetadata:
         path = _to_path(filepath)
+        data = np.loadtxt(path, comments="#", ndmin=2)
+        return self._metadata_from_table(path, data)
+
+    @staticmethod
+    def _metadata_from_table(path: pathlib.Path, data: np.ndarray) -> PIVMetadata:
         frame = _extract_frame_number(path)
-        data = np.loadtxt(path, comments="#")
-        if data.ndim == 1:
-            data = data[None, :]
         cols = len(np.unique(data[:, 0]))
         rows = len(np.unique(data[:, 1]))
         return PIVMetadata(
@@ -518,12 +520,13 @@ class OpenPIVReader(PIVReader):
 
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:
         path = _to_path(filepath)
-        md = self.read_metadata(path)
+        data = np.loadtxt(path, comments="#", ndmin=2)
+        if type(self).read_metadata is OpenPIVReader.read_metadata:
+            md = self._metadata_from_table(path, data)
+        else:
+            md = self.read_metadata(path)
         if frame is None:
             frame = md.frame
-        data = np.loadtxt(path, comments="#")
-        if data.ndim == 1:
-            data = data[None, :]
         xcol, ycol, ucol, vcol = data[:, 0], data[:, 1], data[:, 2], data[:, 3]
         chc = data[:, 4] if data.shape[1] >= 5 else np.ones_like(ucol)
         mask = data[:, 5] if data.shape[1] >= 6 else None
@@ -1299,13 +1302,12 @@ class NetCDFReader(PIVReader):
     def read_metadata(self, filepath: Any) -> PIVMetadata:
         path = _to_path(filepath)
         try:
-            ds = xr.open_dataset(path)
+            with xr.open_dataset(path) as ds:
+                delta_t = float(ds.attrs.get("delta_t", DELTA_T))
+                rows = int(ds.sizes.get("y", 0) or 0)
+                cols = int(ds.sizes.get("x", 0) or 0)
         except (OSError, ValueError):
             return PIVMetadata(frame=0)
-
-        delta_t = float(ds.attrs.get("delta_t", DELTA_T))
-        rows = int(ds.sizes.get("y", 0) or 0)
-        cols = int(ds.sizes.get("x", 0) or 0)
         return PIVMetadata(
             pos_units=POS_UNITS,
             vel_units=VEL_UNITS,
@@ -1319,8 +1321,13 @@ class NetCDFReader(PIVReader):
 
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:
         path = _to_path(filepath)
-        ds0 = xr.open_dataset(path)
+        with xr.open_dataset(path) as source:
+            return self._normalize_dataset(source, path, frame)
 
+    @staticmethod
+    def _normalize_dataset(
+        ds0: xr.Dataset, path: pathlib.Path, frame: int | None
+    ) -> xr.Dataset:
         # Optional frame selection if the file contains multiple time steps.
         if frame is not None and "t" in ds0.dims and ds0.sizes.get("t", 1) > 1:
             ds0 = ds0.isel(t=int(frame))
@@ -1341,29 +1348,20 @@ class NetCDFReader(PIVReader):
             else (ds0["mask"] if "mask" in ds0 else xr.ones_like(u0))
         )
 
-        # Provide x/y/t coordinates if they are missing.
-        xcoord = None
-        ycoord = None
-        if "x" in ds0.coords:
-            xcoord = np.asarray(ds0.coords["x"].values)
-        elif "grid_n" in ds0:
-            xcoord = np.asarray(ds0["grid_n"].values)
-        elif "x" in ds0.dims:
-            xcoord = np.arange(int(ds0.sizes["x"]))
+        # Keep each coordinate's values and attributes tied to the same source.
+        coordinate_sources = {}
+        coordinates = {}
+        for axis, fallback in (("x", "grid_n"), ("y", "grid_z"), ("t", None)):
+            if axis in ds0.coords:
+                coordinate_sources[axis] = ds0.coords[axis]
+            elif fallback is not None and fallback in ds0:
+                coordinate_sources[axis] = ds0[fallback]
+            if axis in coordinate_sources:
+                coordinates[axis] = np.asarray(coordinate_sources[axis].values)
+            elif axis in ds0.dims:
+                coordinates[axis] = np.arange(ds0.sizes[axis])
 
-        if "y" in ds0.coords:
-            ycoord = np.asarray(ds0.coords["y"].values)
-        elif "grid_z" in ds0:
-            ycoord = np.asarray(ds0["grid_z"].values)
-        elif "y" in ds0.dims:
-            ycoord = np.arange(int(ds0.sizes["y"]))
-
-        if "t" in ds0.coords:
-            tcoord = np.asarray(ds0.coords["t"].values, dtype=float)
-        elif "t" in ds0.dims:
-            tcoord = np.arange(int(ds0.sizes["t"]), dtype=float)
-        else:
-            tcoord = np.asarray([0.0], dtype=float)
+        tcoord = np.asarray(coordinates.get("t", [0]), dtype=float)
 
         # Some NetCDF files may represent single-step time as a scalar coordinate.
         if np.asarray(tcoord).ndim == 0:
@@ -1382,16 +1380,28 @@ class NetCDFReader(PIVReader):
         v = _ensure_yxt(v0)
         chc = _ensure_yxt(chc0)
 
-        return build_dataset(
-            xcoord if xcoord is not None else np.arange(u.sizes["x"]),
-            ycoord if ycoord is not None else np.arange(u.sizes["y"]),
+        extra = {}
+        if "w" in ds0.data_vars and set(ds0.w.dims) == set(u0.dims):
+            extra["w"] = _ensure_yxt(ds0.w).values
+
+        ds = build_dataset(
+            coordinates.get("x", np.arange(u.sizes["x"])),
+            coordinates.get("y", np.arange(u.sizes["y"])),
             u.values,
             v.values,
             chc=chc.values,
             t=tcoord,
             delta_t=float(ds0.attrs.get("delta_t", DELTA_T)),
             files=[str(path)],
+            **extra,
         )
+        ds.attrs = {**ds0.attrs, **ds.attrs}
+        sources = {"u": u0, "v": v0, "chc": chc0, **coordinate_sources}
+        if "w" in extra:
+            sources["w"] = ds0.w
+        for key, source in sources.items():
+            ds[key].attrs = dict(source.attrs)
+        return set_default_attrs(ds)
 
 
 class ZarrReader(PIVReader):

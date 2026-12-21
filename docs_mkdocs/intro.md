@@ -40,7 +40,13 @@ PIVPy supports multiple PIV output formats. Some are available with the core ins
 Core (no optional deps):
 
 - Insight / LaVision ASCII `.vec`
-- OpenPIV `.txt` (5- or 6-column exports; when present, the 6th column is loaded as `mask`)
+- OpenPIV `.txt` (5- or 6-column exports). The sixth column, when present, supplies
+  the validity mask. PIVPy folds it into `chc` and zeros masked velocities.
+
+For a folder of OpenPIV exports, `read_directory(path, ext=".txt")` reads the
+files in sorted order and parses each numeric table once. For datasets that
+exceed available memory, stream the files to Zarr with
+`convert_directory_to_zarr(path, target, ext=".txt")`.
 
 ## Related work and inspiration
 

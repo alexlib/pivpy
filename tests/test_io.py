@@ -1012,3 +1012,79 @@ def test_coords_from_mesh_requires_2d():
 
     with pytest.raises(ValueError, match="Expected 2D mesh"):
         io._coords_from_mesh(np.arange(3), np.arange(3))
+
+
+def test_insight_header_separates_columns_and_vendor_metadata(tmp_path):
+    file = tmp_path / "Run000042.vec"
+    file.write_text(
+        '\nTITLE="D:\\Experiments\\VARIABLES= fake.vec" '
+        'VARIABLES = "X mm", "Y cm", "U m/s", "V cm/s", "CHC" '
+        'DATASETAUXDATA Note="ZONE inside value = yes" '
+        'DATASETAUXDATA VARIABLES="vendor key that matches a header keyword" '
+        'DATASETAUXDATA MicrosecondsPerDeltaT="5e1" ZONE J=1, I=2, F=POINT\n'
+        "0,0,1,2,1\n1,0,3,4,1\n",
+        encoding="utf-8",
+    )
+
+    variables, units, rows, cols, dt, frame, _ = io.parse_header(file)
+    assert variables == ["X", "Y", "U", "V", "CHC"]
+    assert units == ["mm", "cm", "m/s", "cm/s", ""]
+    assert (rows, cols, dt, frame) == (1, 2, 50, 42)
+
+    ds = io.read_piv(file)
+    assert [ds[k].attrs["units"] for k in ("x", "y", "u", "v")] == units[:4]
+    assert ds.attrs["insight_Note"] == "ZONE inside value = yes"
+    assert ds.attrs["insight_VARIABLES"] == "vendor key that matches a header keyword"
+    assert ds.attrs["insight_MicrosecondsPerDeltaT"] == "5e1"
+    np.testing.assert_array_equal(ds.u.values.ravel(), [1, 3])
+
+
+def test_insight_header_allows_missing_aux_and_ignores_zone_title(tmp_path):
+    filepath = tmp_path / "Run000021.vec"
+    filepath.write_text(
+        'TITLE="example" VARIABLES="X mm", "Y mm", "U m/s", "V m/s" '
+        'ZONE T="I=99 J=99", I=2, J=1, F=POINT\n'
+        "0,0,1,2\n1,0,3,4\n",
+        encoding="utf-8",
+    )
+    metadata = io.InsightVECReader().read_metadata(filepath)
+    assert (metadata.rows, metadata.cols, metadata.delta_t) == (1, 2, 0)
+    assert metadata.vendor_attrs == {}
+    assert io.read_piv(filepath).u.shape == (1, 2, 1)
+
+
+def test_insight_header_rejects_blank_column_label(tmp_path):
+    import pytest
+
+    filepath = tmp_path / "Run000021.vec"
+    filepath.write_text(
+        'TITLE="example" VARIABLES="X mm", " ", "U m/s", "V m/s" ZONE I=1, J=1\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Insight header needs"):
+        io.parse_header(filepath)
+
+
+def test_insight_header_rejects_fractional_grid_dimension(tmp_path):
+    import pytest
+
+    filepath = tmp_path / "Run000021.vec"
+    filepath.write_text(
+        'TITLE="example" VARIABLES="X mm", "Y mm", "U m/s", "V m/s" ZONE I=2.5, J=1\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid Insight ZONE dimension I=2.5"):
+        io.read_piv(filepath)
+
+
+def test_insight_header_keeps_unavailable_timing_as_vendor_metadata(tmp_path):
+    filepath = tmp_path / "Run000021.vec"
+    filepath.write_text(
+        'TITLE="example" VARIABLES="X mm", "Y mm", "U m/s", "V m/s" '
+        'DATASETAUXDATA MicrosecondsPerDeltaT="unknown" ZONE I=1, J=1\n'
+        "0,0,1,2\n",
+        encoding="utf-8",
+    )
+    field = io.read_piv(filepath)
+    assert field.attrs["delta_t"] == 0
+    assert field.attrs["insight_MicrosecondsPerDeltaT"] == "unknown"

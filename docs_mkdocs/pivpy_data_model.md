@@ -244,3 +244,12 @@ For `pix/frame` input, the frame interval in the displacement units must mean
 the separation between those exposures.
 Use `pixels_per_mm_y` for a different y calibration and `pixels_per_mm_w` for a
 stereo component. The original dataset and its frame cadence are preserved.
+
+## Insight VEC header metadata
+
+The Insight reader applies the units declared for each x, y, u, and v column.
+It exposes auxiliary header values as strings in dataset attributes prefixed
+with `insight_`. For example, `insight_MicrosecondsPerDeltaT` is the raw vendor
+value in microseconds. The legacy Insight `delta_t` value also uses
+microseconds. Convert it to seconds before passing it to a method that
+expects seconds, such as `calibrate_pixels(pair_dt_s=...)`.

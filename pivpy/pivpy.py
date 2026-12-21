@@ -57,6 +57,9 @@ from pivpy.compute_funcs import (
     calculate_product as ccalculate_product,
 )
 from pivpy.compute_funcs import (
+    calibrate_pixels as ccalibrate_pixels,
+)
+from pivpy.compute_funcs import (
     clean as cclean,
 )
 from pivpy.compute_funcs import (
@@ -3272,6 +3275,36 @@ class PIVAccessor:
             self._obj[var] = self._obj[var] * scale
 
         return self._obj
+
+    def calibrate_pixels(
+        self,
+        pixels_per_mm: float,
+        pair_dt_s: float,
+        *,
+        pixels_per_mm_y: float | None = None,
+        pixels_per_mm_w: float | None = None,
+        origin_m: tuple[float, float] = (0.0, 0.0),
+    ) -> xr.Dataset:
+        """Convert pixel coordinates and displacements per image pair to SI.
+
+        `pixels_per_mm` calibrates x and u. The same factor applies to y and v
+        unless `pixels_per_mm_y` is supplied. Supply `pixels_per_mm_w` to
+        calibrate a stereo displacement named w. For a labeled w velocity
+        component the factor is required.
+
+        `origin_m` is the offset added after converting x and y to metres.
+        `pair_dt_s` is the separation between the images within a PIV pair.
+        The frame coordinate, its interval metadata, and validity flags are
+        preserved. Compute derived fields after applying the calibration.
+        """
+        return ccalibrate_pixels(
+            self._obj,
+            pixels_per_mm,
+            pair_dt_s,
+            pixels_per_mm_y=pixels_per_mm_y,
+            pixels_per_mm_w=pixels_per_mm_w,
+            origin_m=origin_m,
+        )
 
     def rotate(self, theta: float = 0.0):
         """Rotates the coordinate system and velocity field

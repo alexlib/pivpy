@@ -226,3 +226,21 @@ ds2 = ds.piv.filterf(1.0, "gauss")
 ds2 = ds2.piv.vec2scal("vorticity", name="w")
 print(ds2.attrs.get("history", []))
 ```
+
+## Convert pixel displacement to physical velocity
+
+If x and y are in pixels and the vector components measure displacement per
+image pair, convert the dataset before computing vorticity, stresses, or other
+derived fields.
+
+```python
+calibrated = ds.piv.calibrate_pixels(pixels_per_mm=50, pair_dt_s=50e-6)
+```
+
+At this calibration, one pixel of displacement over a pair represents 0.4 m/s.
+The method accepts displacement labels such as `pix`, `pix/pair`, and
+the legacy `pix/dt`. Supply the time between the two exposures in seconds.
+For `pix/frame` input, the frame interval in the displacement units must mean
+the separation between those exposures.
+Use `pixels_per_mm_y` for a different y calibration and `pixels_per_mm_w` for a
+stereo component. The original dataset and its frame cadence are preserved.

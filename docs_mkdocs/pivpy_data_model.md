@@ -159,6 +159,11 @@ When an older dataset has a four-element `ds.attrs["units"]` list in
 `x, y, u, v` order, PIVPy uses it to fill missing variable units. Explicit variable
 attributes take precedence. This copies metadata without rescaling the data.
 
+NetCDF reads preserve explicit coordinate and vector attributes when
+rebuilding the PIVPy grid. An optional `w` field is retained if it shares
+the vector dimensions, even when the file stores those dimensions in a
+different order.
+
 PIVPy stores dataset-level metadata in `ds.attrs`.
 Not every reader populates the same keys, but you will often see entries like:
 

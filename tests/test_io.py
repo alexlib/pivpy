@@ -156,6 +156,22 @@ def test_legacy_vector_units_round_trip(tmp_path):
             xr.testing.assert_equal(loaded.u, ds.u)
 
 
+def test_netcdf_preserves_transposed_w_and_releases_source(tmp_path):
+    ds = io.create_sample_Dataset(n_frames=3)
+    ds["w"] = ds.u.transpose("t", "x", "y").copy()
+    ds.w.attrs = {"standard_name": "w_velocity", "units": "m/s"}
+    target = tmp_path / "stereo.nc"
+    ds.to_netcdf(target, engine="h5netcdf")
+
+    loaded = io.read_piv(target, frame=1)
+    target.unlink()
+
+    assert loaded.w.dims == ("y", "x", "t")
+    np.testing.assert_array_equal(loaded.w.isel(t=0), ds.u.isel(t=1))
+    assert loaded.w.attrs["units"] == "m/s"
+    assert loaded.w.attrs["long_name"] == "Out-of-plane vector component"
+
+
 def test_create_sample_field():
     data = io.create_sample_field(frame=3)
     assert data["t"] == 3

@@ -127,6 +127,61 @@ def test_check_units():
     assert data.attrs["delta_t"] == 0.0
 
 
+def test_legacy_vector_units_round_trip(tmp_path):
+    import matplotlib.pyplot as plt
+    import xarray as xr
+
+    ds = io.create_sample_Dataset()
+    ds.attrs["units"] = ["mm", "cm", "pix", "pix"]
+    for key in ("x", "y", "v"):
+        ds[key].attrs.clear()
+    ds.u.attrs.update(units="m/s", long_name="Exported velocity along x")
+    ds.v.attrs["long_name"] = "Displacement along y"
+    ds["w"] = ds.u.copy()
+    ds.w.attrs = {"units": "1/s", "standard_name": "vorticity"}
+    for format in ("zarr", "netcdf"):
+        target = tmp_path / ("legacy.nc" if format == "netcdf" else "legacy.zarr")
+        if format == "netcdf":
+            ds.to_netcdf(target, engine="h5netcdf")
+        else:
+            io.save_piv(ds, target, format=format)
+        with io.read_piv(target, format=format) as loaded:
+            assert [loaded[key].attrs["units"] for key in ("x", "y", "u", "v")] == [
+                "mm",
+                "cm",
+                "m/s",
+                "pix",
+            ]
+            assert loaded.u.attrs["long_name"] == "Exported velocity along x"
+            assert loaded.y.attrs["long_name"] == "Y position"
+            assert loaded.w.attrs == ds.w.attrs
+            assert loaded.v.attrs["long_name"] == "Displacement along y"
+            assert "standard_name" not in loaded.v.attrs
+            xr.testing.assert_equal(loaded.u, ds.u)
+            fig, ax = loaded.piv.plot(background=None, streamlines=False)
+            try:
+                assert ax.get_xlabel() == "x [mm]"
+                assert ax.get_ylabel() == "y [cm]"
+            finally:
+                plt.close(fig)
+
+
+def test_netcdf_preserves_transposed_w_and_releases_source(tmp_path):
+    ds = io.create_sample_Dataset(n_frames=3)
+    ds["w"] = ds.u.transpose("t", "x", "y").copy()
+    ds.w.attrs = {"standard_name": "w_velocity", "units": "m/s"}
+    target = tmp_path / "stereo.nc"
+    ds.to_netcdf(target, engine="h5netcdf")
+
+    loaded = io.read_piv(target, frame=1)
+    target.unlink()
+
+    assert loaded.w.dims == ("y", "x", "t")
+    np.testing.assert_array_equal(loaded.w.isel(t=0), ds.u.isel(t=1))
+    assert loaded.w.attrs["units"] == "m/s"
+    assert loaded.w.attrs["long_name"] == "Out-of-plane vector component"
+
+
 def test_create_sample_field():
     data = io.create_sample_field(frame=3)
     assert data["t"] == 3
@@ -566,6 +621,53 @@ def test_read_directory_multiple_files():
     assert dataset["u"].shape[2] == 5  # 5 files
     assert np.allclose(dataset["t"].values, [0, 1, 2, 3, 4])
     assert dataset.attrs["delta_t"] == 2000.0
+
+
+def test_read_directory_parses_each_openpiv_table_once(tmp_path, monkeypatch):
+    files = [tmp_path / "B0001.txt", tmp_path / "B0002.txt"]
+    files[1].write_text("0 0 5 6 1 1\n1 0 7 8 1 0\n")
+    files[0].write_text("0 0 1 2 1\n1 0 3 4 1\n")
+
+    loadtxt = np.loadtxt
+    parsed_files = []
+
+    def record_loadtxt(filepath, **kwargs):
+        parsed_files.append(filepath)
+        return loadtxt(filepath, **kwargs)
+
+    monkeypatch.setattr(np, "loadtxt", record_loadtxt)
+
+    ds = io.read_directory(tmp_path, pattern="*.txt")
+
+    assert parsed_files == files
+    np.testing.assert_array_equal(ds.t, [0, 1])
+    np.testing.assert_array_equal(ds.u.values, [[[1, 5], [3, 0]]])
+    np.testing.assert_array_equal(ds.chc.values, [[[1, 1], [1, 0]]])
+
+
+def test_openpiv_single_row_metadata_and_frame_override(tmp_path):
+    filepath = tmp_path / "B0042.txt"
+    filepath.write_text("# x y u v chc\n3 5 7 11 1\n", encoding="utf-8")
+    reader = io.OpenPIVReader()
+
+    metadata = reader.read_metadata(filepath)
+    assert (metadata.rows, metadata.cols, metadata.frame) == (1, 1, 42)
+    field = io.read_piv(filepath, frame=9)
+    assert field.u.shape == (1, 1, 1)
+    assert field.u.item() == 7
+    assert field.t.item() == 9
+
+
+def test_openpiv_subclass_can_override_read_metadata(tmp_path):
+    class CustomOpenPIVReader(io.OpenPIVReader):
+        def read_metadata(self, filepath):
+            metadata = super().read_metadata(filepath)
+            metadata.frame = 12
+            return metadata
+
+    filepath = tmp_path / "B0042.txt"
+    filepath.write_text("0 0 1 2 1\n", encoding="utf-8")
+    assert CustomOpenPIVReader().read(filepath).t.item() == 12
 
 
 def test_read_directory_empty_raises_error():

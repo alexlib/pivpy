@@ -1219,16 +1219,27 @@ def calibrate_pixels(
     if not np.isfinite(calibration).all() or min(calibration) <= 0:
         raise ValueError("Pixel scales and pair_dt_s must be finite and positive")
 
+    legacy_units = ds.attrs.get("units")
+    if isinstance(legacy_units, np.ndarray):
+        legacy_units = legacy_units.tolist()
+    has_legacy_units = (
+        isinstance(legacy_units, (tuple, list))
+        and len(legacy_units) == 4
+        and all(isinstance(unit, str) and unit.strip() for unit in legacy_units)
+    )
+    fallback = {}
+    if has_legacy_units:
+        fallback = dict(zip(("x", "y", "u", "v"), legacy_units, strict=True))
     pixel_units = {"pix", "px", "pixel", "pixels"}
     for key in scales:
         if key not in ds.coords or ds[key].dims != (key,):
             raise ValueError(f"Expected a one-dimensional {key} coordinate")
-        if str(ds[key].attrs.get("units", "")).strip().lower() not in pixel_units:
+        if str(ds[key].attrs.get("units", fallback.get(key, ""))).strip().lower() not in pixel_units:
             raise ValueError(f"{key} must be in pixels")
     for key in displacement_scales:
         if key not in ds.data_vars:
             raise ValueError(f"Expected a {key} displacement variable")
-        units = str(ds[key].attrs.get("units", "")).lower()
+        units = str(ds[key].attrs.get("units", fallback.get(key, ""))).lower()
         numerator, _, denominator = units.partition("/")
         if numerator.strip() not in pixel_units or denominator.strip() not in {
             "",
@@ -1255,14 +1266,7 @@ def calibrate_pixels(
         out = out.assign_coords(
             {key: calibrated.assign_attrs({**ds[key].attrs, "units": "m"})}
         )
-    legacy_units = ds.attrs.get("units")
-    if isinstance(legacy_units, np.ndarray):
-        legacy_units = legacy_units.tolist()
-    if (
-        isinstance(legacy_units, (tuple, list))
-        and len(legacy_units) == 4
-        and all(isinstance(unit, str) and unit.strip() for unit in legacy_units)
-    ):
+    if has_legacy_units:
         out.attrs["units"] = ["m", "m", "m/s", "m/s"]
     return out
 

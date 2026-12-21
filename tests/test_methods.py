@@ -684,6 +684,8 @@ def test_calibrate_pixels_preserves_measurement_timing_and_input():
         [0, 5], [10], [[1, 2]], [[1, 2]], chc=[[1, 0]], t=[42], delta_t=0.01
     )
     ds.attrs["units"] = ["pix", "pix", "pix/pair", "pix/pair"]
+    for key in ("x", "y", "u", "v"):
+        del ds[key].attrs["units"]
     before = ds.copy(deep=True)
     out = ds.piv.calibrate_pixels(50, 50e-6, pixels_per_mm_y=100, origin_m=(0, -0.001))
 

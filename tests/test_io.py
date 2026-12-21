@@ -570,8 +570,8 @@ def test_read_directory_multiple_files():
 
 def test_read_directory_parses_each_openpiv_table_once(tmp_path, monkeypatch):
     files = [tmp_path / "B0001.txt", tmp_path / "B0002.txt"]
-    files[0].write_text("0 0 1 2 1\n1 0 3 4 1\n")
     files[1].write_text("0 0 5 6 1 1\n1 0 7 8 1 0\n")
+    files[0].write_text("0 0 1 2 1\n1 0 3 4 1\n")
 
     loadtxt = np.loadtxt
     parsed_files = []
@@ -588,6 +588,31 @@ def test_read_directory_parses_each_openpiv_table_once(tmp_path, monkeypatch):
     np.testing.assert_array_equal(ds.t, [0, 1])
     np.testing.assert_array_equal(ds.u.values, [[[1, 5], [3, 0]]])
     np.testing.assert_array_equal(ds.chc.values, [[[1, 1], [1, 0]]])
+
+
+def test_openpiv_single_row_metadata_and_frame_override(tmp_path):
+    filepath = tmp_path / "B0042.txt"
+    filepath.write_text("# x y u v chc\n3 5 7 11 1\n", encoding="utf-8")
+    reader = io.OpenPIVReader()
+
+    metadata = reader.read_metadata(filepath)
+    assert (metadata.rows, metadata.cols, metadata.frame) == (1, 1, 42)
+    field = io.read_piv(filepath, frame=9)
+    assert field.u.shape == (1, 1, 1)
+    assert field.u.item() == 7
+    assert field.t.item() == 9
+
+
+def test_openpiv_subclass_can_override_read_metadata(tmp_path):
+    class CustomOpenPIVReader(io.OpenPIVReader):
+        def read_metadata(self, filepath):
+            metadata = super().read_metadata(filepath)
+            metadata.frame = 12
+            return metadata
+
+    filepath = tmp_path / "B0042.txt"
+    filepath.write_text("0 0 1 2 1\n", encoding="utf-8")
+    assert CustomOpenPIVReader().read(filepath).t.item() == 12
 
 
 def test_read_directory_empty_raises_error():

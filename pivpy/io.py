@@ -521,7 +521,10 @@ class OpenPIVReader(PIVReader):
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:
         path = _to_path(filepath)
         data = np.loadtxt(path, comments="#", ndmin=2)
-        md = self._metadata_from_table(path, data)
+        if type(self).read_metadata is OpenPIVReader.read_metadata:
+            md = self._metadata_from_table(path, data)
+        else:
+            md = self.read_metadata(path)
         if frame is None:
             frame = md.frame
         xcol, ycol, ucol, vcol = data[:, 0], data[:, 1], data[:, 2], data[:, 3]

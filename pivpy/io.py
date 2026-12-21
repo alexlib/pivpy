@@ -1299,13 +1299,12 @@ class NetCDFReader(PIVReader):
     def read_metadata(self, filepath: Any) -> PIVMetadata:
         path = _to_path(filepath)
         try:
-            ds = xr.open_dataset(path)
+            with xr.open_dataset(path) as ds:
+                delta_t = float(ds.attrs.get("delta_t", DELTA_T))
+                rows = int(ds.sizes.get("y", 0) or 0)
+                cols = int(ds.sizes.get("x", 0) or 0)
         except (OSError, ValueError):
             return PIVMetadata(frame=0)
-
-        delta_t = float(ds.attrs.get("delta_t", DELTA_T))
-        rows = int(ds.sizes.get("y", 0) or 0)
-        cols = int(ds.sizes.get("x", 0) or 0)
         return PIVMetadata(
             pos_units=POS_UNITS,
             vel_units=VEL_UNITS,
@@ -1319,8 +1318,13 @@ class NetCDFReader(PIVReader):
 
     def read(self, filepath: Any, frame: int | None = None, **kwargs) -> xr.Dataset:
         path = _to_path(filepath)
-        ds0 = xr.open_dataset(path)
+        with xr.open_dataset(path) as source:
+            return self._build_dataset(source, path, frame)
 
+    @staticmethod
+    def _build_dataset(
+        ds0: xr.Dataset, path: pathlib.Path, frame: int | None
+    ) -> xr.Dataset:
         # Optional frame selection if the file contains multiple time steps.
         if frame is not None and "t" in ds0.dims and ds0.sizes.get("t", 1) > 1:
             ds0 = ds0.isel(t=int(frame))
@@ -1411,7 +1415,6 @@ class NetCDFReader(PIVReader):
             sources["w"] = ds0.w
         for key, source in sources.items():
             ds[key].attrs = dict(source.attrs)
-        ds.set_close(ds0.close)
         return set_default_attrs(ds)
 
 

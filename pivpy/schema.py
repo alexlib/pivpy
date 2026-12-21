@@ -72,7 +72,8 @@ def set_default_attrs(dataset: xr.Dataset) -> xr.Dataset:
         if var in ds:
             attrs = ds[var].attrs
             attrs.setdefault("units", VEL_UNITS)
-            attrs.setdefault("standard_name", STANDARD_NAMES[var])
+            if "displacement" not in str(attrs.get("long_name", "")).casefold():
+                attrs.setdefault("standard_name", STANDARD_NAMES[var])
             attrs.setdefault("long_name", label)
     if "w" in ds and ds.w.attrs.get("standard_name") == STANDARD_NAMES["w"]:
         ds.w.attrs.setdefault("long_name", "Out-of-plane vector component")

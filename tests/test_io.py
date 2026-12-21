@@ -128,6 +128,7 @@ def test_check_units():
 
 
 def test_legacy_vector_units_round_trip(tmp_path):
+    import matplotlib.pyplot as plt
     import xarray as xr
 
     ds = io.create_sample_Dataset()
@@ -135,6 +136,7 @@ def test_legacy_vector_units_round_trip(tmp_path):
     for key in ("x", "y", "v"):
         ds[key].attrs.clear()
     ds.u.attrs.update(units="m/s", long_name="Exported velocity along x")
+    ds.v.attrs["long_name"] = "Displacement along y"
     ds["w"] = ds.u.copy()
     ds.w.attrs = {"units": "1/s", "standard_name": "vorticity"}
     for format in ("zarr", "netcdf"):
@@ -153,7 +155,15 @@ def test_legacy_vector_units_round_trip(tmp_path):
             assert loaded.u.attrs["long_name"] == "Exported velocity along x"
             assert loaded.y.attrs["long_name"] == "Y position"
             assert loaded.w.attrs == ds.w.attrs
+            assert loaded.v.attrs["long_name"] == "Displacement along y"
+            assert "standard_name" not in loaded.v.attrs
             xr.testing.assert_equal(loaded.u, ds.u)
+            fig, ax = loaded.piv.plot(background=None, streamlines=False)
+            try:
+                assert ax.get_xlabel() == "x [mm]"
+                assert ax.get_ylabel() == "y [cm]"
+            finally:
+                plt.close(fig)
 
 
 def test_netcdf_preserves_transposed_w_and_releases_source(tmp_path):

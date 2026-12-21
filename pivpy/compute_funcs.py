@@ -1200,14 +1200,19 @@ def calibrate_pixels(
     if not np.isfinite([x_offset, y_offset]).all():
         raise ValueError("origin_m must contain finite offsets in metres")
     displacement_scales = {"u": pixels_per_mm, "v": scale_y}
-    w_name = ds.w.attrs.get("standard_name") if "w" in ds.data_vars else None
+    w_attrs = ds.w.attrs if "w" in ds.data_vars else {}
+    w_name = w_attrs.get("standard_name")
+    w_units = str(w_attrs.get("units", "")).strip().lower()
+    w_is_displacement = "displacement" in str(w_attrs.get("long_name", "")).casefold()
+    if w_name is None:
+        w_is_displacement |= w_units.endswith(("/pair", "/dt", "/frame"))
     if pixels_per_mm_w is not None:
         if "w" not in ds.data_vars:
             raise ValueError("pixels_per_mm_w requires a w displacement")
         if w_name not in (None, STANDARD_NAMES["w"], "w_displacement"):
             raise ValueError("w must represent an out-of-plane displacement")
         displacement_scales["w"] = pixels_per_mm_w
-    elif w_name in (STANDARD_NAMES["w"], "w_displacement"):
+    elif w_name in (STANDARD_NAMES["w"], "w_displacement") or w_is_displacement:
         raise ValueError("Supply pixels_per_mm_w for the stereo component")
 
     calibration = [pair_dt_s, *scales.values(), *displacement_scales.values()]
@@ -1250,6 +1255,15 @@ def calibrate_pixels(
         out = out.assign_coords(
             {key: calibrated.assign_attrs({**ds[key].attrs, "units": "m"})}
         )
+    legacy_units = ds.attrs.get("units")
+    if isinstance(legacy_units, np.ndarray):
+        legacy_units = legacy_units.tolist()
+    if (
+        isinstance(legacy_units, (tuple, list))
+        and len(legacy_units) == 4
+        and all(isinstance(unit, str) and unit.strip() for unit in legacy_units)
+    ):
+        out.attrs["units"] = ["m", "m", "m/s", "m/s"]
     return out
 
 
